@@ -1,17 +1,18 @@
 {
   "name": "prism-nav-hub",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "面向 Cloudflare Workers 的全栈导航应用：用户展示、管理后台、管理员与权限管理",
   "type": "module",
   "scripts": {
+    "prepare:deploy": "node scripts/prepare-deploy.mjs",
     "dev": "wrangler dev --persist-to ./.wrangler/state",
-    "deploy": "wrangler deploy",
+    "deploy": "node scripts/prepare-deploy.mjs --require-d1 && wrangler deploy --config wrangler.deploy.jsonc",
     "typecheck": "tsc --noEmit",
-    "migrate:local": "wrangler d1 migrations apply prism-nav-db --local",
-    "migrate:remote": "wrangler d1 migrations apply prism-nav-db --remote",
-    "seed:local": "wrangler d1 execute prism-nav-db --local --file=./seed/seed.sql",
-    "seed:remote": "wrangler d1 execute prism-nav-db --remote --file=./seed/seed.sql"
+    "migrate:local": "wrangler d1 migrations apply DB --local",
+    "migrate:remote": "node scripts/prepare-deploy.mjs --require-d1 && wrangler d1 migrations apply DB --remote --config wrangler.deploy.jsonc",
+    "seed:local": "wrangler d1 execute DB --local --file=./seed/seed.sql",
+    "seed:remote": "node scripts/prepare-deploy.mjs --require-d1 && wrangler d1 execute DB --remote --config wrangler.deploy.jsonc --file=./seed/seed.sql"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261210.1",

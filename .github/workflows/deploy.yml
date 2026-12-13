@@ -6,12 +6,16 @@ on:
   workflow_dispatch:
     inputs:
       seed_demo_data:
-        description: '首次部署后写入演示数据及默认管理员（默认否）'
+        description: '写入演示分类与导航（不会创建管理员，管理员由引导变量自动创建）'
         type: boolean
         default: false
 
 permissions:
   contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   deploy:
@@ -19,7 +23,12 @@ jobs:
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_D1_DATABASE_ID: ${{ vars.CLOUDFLARE_D1_DATABASE_ID }}
+      # 数据库 ID 支持 Variable 或 Secret 两种存放方式
+      D1_DATABASE_ID: ${{ vars.CLOUDFLARE_D1_DATABASE_ID || secrets.CLOUDFLARE_D1_DATABASE_ID }}
+      D1_DATABASE_NAME: ${{ vars.CLOUDFLARE_D1_DATABASE_NAME }}
+      WORKER_NAME: ${{ vars.CLOUDFLARE_WORKER_NAME }}
+      BOOTSTRAP_ADMIN_USERNAME: ${{ secrets.BOOTSTRAP_ADMIN_USERNAME }}
+      BOOTSTRAP_ADMIN_PASSWORD: ${{ secrets.BOOTSTRAP_ADMIN_PASSWORD }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -30,12 +39,12 @@ jobs:
           node-version: 20
           cache: npm
 
-      - name: 校验部署配置
+      - name: 校验部署变量
         run: |
           test -n "$CLOUDFLARE_API_TOKEN" || { echo "缺少 Secrets: CLOUDFLARE_API_TOKEN"; exit 1; }
           test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "缺少 Secrets: CLOUDFLARE_ACCOUNT_ID"; exit 1; }
-          test -n "$CLOUDFLARE_D1_DATABASE_ID" || { echo "缺少 Variables: CLOUDFLARE_D1_DATABASE_ID"; exit 1; }
-          echo "部署配置校验通过"
+          test -n "$D1_DATABASE_ID" || { echo "缺少 Variables: CLOUDFLARE_D1_DATABASE_ID（D1 的 Database ID）"; exit 1; }
+          echo "部署变量校验通过"
 
       - name: Install dependencies
         run: npm ci
@@ -43,15 +52,22 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: 注入 D1 数据库 ID
-        run: sed -i "s/REPLACE_WITH_D1_DATABASE_ID/$CLOUDFLARE_D1_DATABASE_ID/g" wrangler.jsonc
+      - name: 生成部署配置（注入 D1 绑定）
+        run: node scripts/prepare-deploy.mjs --require-d1
 
       - name: Apply D1 migrations
-        run: npx wrangler d1 migrations apply prism-nav-db --remote
+        run: npx wrangler d1 migrations apply DB --remote --config wrangler.deploy.jsonc
 
-      - name: 可选写入演示数据与默认管理员
+      - name: 可选写入演示数据
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.seed_demo_data }}
-        run: npx wrangler d1 execute prism-nav-db --remote --file=./seed/seed.sql
+        run: npx wrangler d1 execute DB --remote --config wrangler.deploy.jsonc --file=./seed/seed.sql
 
       - name: Deploy Worker and assets
-        run: npx wrangler deploy
+        run: npx wrangler deploy --config wrangler.deploy.jsonc
+
+      - name: 写入初始管理员凭据（可选）
+        if: ${{ env.BOOTSTRAP_ADMIN_PASSWORD != '' }}
+        run: |
+          printf '%s' "$BOOTSTRAP_ADMIN_PASSWORD" | npx wrangler secret put BOOTSTRAP_ADMIN_PASSWORD --config wrangler.deploy.jsonc
+          printf '%s' "$BOOTSTRAP_ADMIN_USERNAME" | npx wrangler secret put BOOTSTRAP_ADMIN_USERNAME --config wrangler.deploy.jsonc
+          echo "初始管理员将在首次登录时自动创建"

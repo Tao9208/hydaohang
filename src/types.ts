@@ -1,6 +1,11 @@
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
+  // 首次部署引导创建 owner（未配置时自动跳过）
+  BOOTSTRAP_ADMIN_USERNAME?: string;
+  BOOTSTRAP_ADMIN_PASSWORD?: string;
+  // 可选：覆盖新密码哈希的 PBKDF2 迭代次数，默认 150000
+  PBKDF2_ITERATIONS?: string;
 }
 
 export type Role = 'owner' | 'admin' | 'editor';

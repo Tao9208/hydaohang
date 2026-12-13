@@ -1,7 +1,7 @@
 import type { AdminRow, CategoryRow, Env, LinkRow, Role, SessionAdmin } from '../types';
 import { rows } from '../types';
 import { requireAdmin, requireRoles } from '../lib/auth';
-import { assertStrongPassword, hashPassword } from '../lib/crypto';
+import { assertStrongPassword, hashPassword, resolveIterations } from '../lib/crypto';
 import {
   cleanTags,
   fail,
@@ -376,7 +376,7 @@ async function handleAdmins(
       `INSERT INTO admins (username, display_name, password_hash, role, status)
        VALUES (?, ?, ?, ?, ?)`,
     )
-      .bind(username, displayName, await hashPassword(password), role, 1)
+      .bind(username, displayName, await hashPassword(password, resolveIterations(env.PBKDF2_ITERATIONS)), role, 1)
       .run();
     return json({ id: Number(result.meta?.last_row_id ?? 0), ok: true }, 201);
   }
@@ -396,7 +396,7 @@ async function handleAdmins(
       if (!target) fail(404, '管理员不存在', 'not_found');
       await env.DB.batch([
         env.DB.prepare("UPDATE admins SET password_hash = ?, updated_at = datetime('now') WHERE id = ?")
-          .bind(await hashPassword(password), id),
+          .bind(await hashPassword(password, resolveIterations(env.PBKDF2_ITERATIONS)), id),
         env.DB.prepare('DELETE FROM sessions WHERE admin_id = ?').bind(id),
       ]);
       return json({ ok: true, message: '密码已重置' });

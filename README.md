@@ -32,6 +32,8 @@ cf-nav-hub/
 ├── package.json / tsconfig.json    # 依赖与脚本
 ├── .assetsignore / .gitignore
 ├── .github/workflows/deploy.yml    # GitHub 推送 main 自动部署
+├── scripts/
+│   └── prepare-deploy.mjs          # 用环境变量生成 wrangler.deploy.jsonc（注入 D1 ID / Worker 名）
 ├── migrations/
 │   └── 0001_init.sql               # D1 表结构与索引（首次部署必执行）
 ├── seed/
@@ -41,7 +43,8 @@ cf-nav-hub/
 │   ├── types.ts                    # Env 与数据行类型
 │   ├── lib/
 │   │   ├── http.ts                 # JSON 响应、校验、错误、cookie
-│   │   ├── crypto.ts               # PBKDF2 / SHA-256 / token
+│   │   ├── crypto.ts               # PBKDF2 / SHA-256 / token（迭代次数可由变量调整）
+│   │   ├── bootstrap.ts            # 首次部署用环境变量自动创建 owner
 │   │   └── auth.ts                 # 会话、角色、登录限流
 │   └── routes/
 │       ├── public.ts               # 公开引导数据 + 点击计数
@@ -101,57 +104,55 @@ cf-nav-hub/
 cd cf-nav-hub
 npm install
 
-# 1) 创建 D1 数据库（如已创建可跳过）
-npx wrangler d1 create prism-nav-db
-# 2) 把输出的 database_id 填入 wrangler.jsonc（仅本地，CI 由变量自动注入）
-
-# 3) 本地迁移 + 可选种子数据
+# 1) 应用迁移（本地 SQLite，无需真实 D1 数据库）
 npm run migrate:local
-npm run seed:local
+npm run seed:local     # 可选：演示数据 + 默认 admin
 
-# 4) 启动本地开发服务器（默认 http://127.0.0.1:8787）
+# 2) 启动开发服务器（默认 http://127.0.0.1:8787）
 npm run dev
 ```
 
 打开 `http://127.0.0.1:8787/` 查看导航页，`/admin` 进入后台。默认管理员：**admin / Admin@123456**（请登录后立即修改）。`npm run typecheck` 可检查 TypeScript。
 
+本地也可新建 `.dev.vars` 模拟线上引导变量：`BOOTSTRAP_ADMIN_USERNAME=admin` + `BOOTSTRAP_ADMIN_PASSWORD=Admin@123456`，首次登录即自动建号。
+
 ## 6. 部署到 Cloudflare Workers（仓库：Tao9208/hydaohang）
 
 > 完整逐步操作、权限矩阵与运维要求见 **[DEPLOYMENT.md](./DEPLOYMENT.md)**。
 
+**仓库代码不含环境专属信息**：Worker 名称、D1 ID、初始管理员全部由部署变量注入，克隆后无需改代码。
+
 ### 6.1 一次性准备
 
-1. Cloudflare 控制台创建 D1 数据库（建议名称 `prism-nav-db`），复制 `database_id`。
+1. Cloudflare 控制台创建 D1 数据库，复制 **Database ID**（UUID，不是库名）。
 2. 创建 API Token：**My Profile → API Tokens → Create Token**，使用 `Edit Cloudflare Workers` 模板并追加 `D1:Edit`、`Account:Read`。
 3. 仓库 **Settings → Secrets and variables → Actions** 添加：
    - Secrets：`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`
-   - Variables：`CLOUDFLARE_D1_DATABASE_ID`（第 1 步复制的 ID）
-4. CI 会在部署时自动把变量注入 `wrangler.jsonc`；本地开发才需要手动填写 `database_id`，无需提交真实 ID。
+   - Variable：`CLOUDFLARE_D1_DATABASE_ID`（第 1 步复制的 ID）
+   - 可选 Secrets：`BOOTSTRAP_ADMIN_USERNAME`、`BOOTSTRAP_ADMIN_PASSWORD`（首次登录自动建 owner）
+   - 可选 Variables：`CLOUDFLARE_WORKER_NAME`、`CLOUDFLARE_D1_DATABASE_NAME`
+4. `wrangler.jsonc` 保持占位符；CI 用 `scripts/prepare-deploy.mjs` 生成 `wrangler.deploy.jsonc` 后再部署。
 
 ### 6.2 GitHub Actions 部署（推荐）
 
-推送到 `main` 自动执行：安装依赖 → 类型检查 → 注入 D1 ID → D1 迁移 → 部署 Worker 与静态资源。
+推送到 `main` 自动执行：安装依赖 → 类型检查 → 注入 D1 ID → D1 迁移 → 部署 → 写入引导凭据。
 
-**首次部署后必须初始化账号**（二选一）：
-
-- 在 Actions 页面手动运行 **Deploy to Cloudflare Workers**，勾选 `seed_demo_data`；
-- 或在本地执行 `npm run seed:remote`。
-
-默认管理员：**admin / Admin@123456**，登录后请立即修改密码。种子脚本可重复执行，不会覆盖已有数据。
+**首次部署后初始化账号**：配了 `BOOTSTRAP_ADMIN_*` 就直接用该账号密码登录 `/admin`，系统会自动创建 owner（只执行一次）；没配则手动运行 Action 勾选 `seed_demo_data`，或用 CLI 执行 `npm run seed:remote`（默认 **admin / Admin@123456**）。登录后立即改密。
 
 ### 6.3 CLI 部署
 
 ```bash
 npm install
-# wrangler.jsonc 中需已填入真实 database_id
-npm run migrate:remote
-npm run seed:remote     # 仅首次；生产环境执行后请尽快改密
+export CLOUDFLARE_API_TOKEN=xxx CLOUDFLARE_ACCOUNT_ID=yyy
+export D1_DATABASE_ID=<Database ID>
+npm run migrate:remote   # 自动生成 wrangler.deploy.jsonc
 npm run deploy
 ```
 
 ### 6.4 Cloudflare Dashboard Git 集成
 
-若不使用仓库 Actions，在 Cloudflare 控制台 **Workers & Pages → Create → Connect to Git** 选择本仓库；构建命令留空（使用 Wrangler 配置），部署命令 `npm run deploy`。此方式需先把真实 `database_id` 提交到 `wrangler.jsonc`。
+**Workers & Pages → Create → Connect to Git** 选择仓库；构建命令留空，部署命令填：
+`node scripts/prepare-deploy.mjs --require-d1 && npx wrangler d1 migrations apply DB --remote --config wrangler.deploy.jsonc && npx wrangler deploy --config wrangler.deploy.jsonc`，并在该项目的 Variables 中配置 `D1_DATABASE_ID`。此方式与 GitHub Actions 二选一，避免重复部署。
 
 ## 7. 设计与交互说明
 
@@ -166,7 +167,8 @@ npm run deploy
 
 ## 8. 常见问题
 
-- **`no such table`**：生产库未执行 `npm run migrate:remote`，或 `wrangler.jsonc` 的 `database_id` 指向了错误的库。
+- **`no such table`**：生产库未执行 `npm run migrate:remote`，或 Worker 的 `DB` 绑定指向了错误的库（核对 Deployments 时注入的 `D1_DATABASE_ID`）。
+- **登录提示「服务器内部错误」**：先看 Worker 实时日志的 `[prism-nav] unexpected error:`。多数是 `DB` 绑定 ID 与当前库不一致或迁移未跑全；若日志为 `exceeded CPU time limit`，是免费计划 10ms CPU 跑不动 15 万次 PBKDF2，设置变量 `PBKDF2_ITERATIONS=10000` 或升级 Paid。
 - **登录后立刻退出**：本地 HTTP 环境下 cookie 不带 `Secure`（代码按协议自动判断）；生产 HTTPS 会自动带上，确认浏览器未禁用第三方/站点 cookie。
 - **`/admin` 刷新 404**：确认 `assets.not_found_handling` 为 `single-page-application` 且 compatibility_date ≥ 2025-04-01。
 - **改了前端没生效**：静态资源有 CDN 缓存，强制刷新；文件名加版本号可彻底规避。

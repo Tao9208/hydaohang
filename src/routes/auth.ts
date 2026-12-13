@@ -8,7 +8,8 @@ import {
   requireAdmin,
   SESSION_MAX_AGE,
 } from '../lib/auth';
-import { assertStrongPassword, hashPassword, verifyPassword } from '../lib/crypto';
+import { assertStrongPassword, hashPassword, resolveIterations, verifyPassword } from '../lib/crypto';
+import { ensureBootstrapAdmin } from '../lib/bootstrap';
 import {
   clearSessionCookie,
   fail,
@@ -49,6 +50,7 @@ export async function handleAuth(request: Request, env: Env, path: string): Prom
     const username = requireString(body.username, '用户名', 32, 3).toLowerCase();
     const password = requireString(body.password, '密码', 128, 1);
     const ip = requestIp(request);
+    await ensureBootstrapAdmin(env);
     await assertLoginAllowed(env, ip);
 
     const admin = await env.DB.prepare('SELECT * FROM admins WHERE lower(username) = ?')
@@ -100,7 +102,7 @@ export async function handleAuth(request: Request, env: Env, path: string): Prom
 
     await env.DB.batch([
       env.DB.prepare("UPDATE admins SET password_hash = ?, updated_at = datetime('now') WHERE id = ?")
-        .bind(await hashPassword(newPassword), admin.id),
+        .bind(await hashPassword(newPassword, resolveIterations(env.PBKDF2_ITERATIONS)), admin.id),
       env.DB.prepare('DELETE FROM sessions WHERE admin_id = ?').bind(admin.id),
     ]);
     return json({ ok: true, message: '密码已更新，请重新登录' }, 200, {

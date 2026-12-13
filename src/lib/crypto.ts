@@ -1,5 +1,20 @@
 const encoder = new TextEncoder();
 const ITERATIONS = 150_000;
+const MIN_ITERATIONS = 10_000;
+const MAX_ITERATIONS = 1_000_000;
+
+/**
+ * 新密码哈希使用的 PBKDF2 迭代次数。
+ * Workers 免费计划单次请求 CPU 上限 10ms，若登录报 1102 / CPU 超限，
+ * 可设置环境变量 PBKDF2_ITERATIONS=10000 降低开销；已有哈希按自身记录值校验，不受影响。
+ */
+export function resolveIterations(value?: string): number {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < MIN_ITERATIONS || parsed > MAX_ITERATIONS) {
+    return ITERATIONS;
+  }
+  return parsed;
+}
 
 function toHex(input: ArrayBuffer | Uint8Array): string {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -27,9 +42,10 @@ async function derive(password: string, salt: Uint8Array, iterations: number): P
   return toHex(bits);
 }
 
-export async function hashPassword(password: string): Promise<string> {
+export async function hashPassword(password: string, iterations = ITERATIONS): Promise<string> {
+  const strong = resolveIterations(String(iterations));
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  return `pbkdf2$${ITERATIONS}$${toHex(salt)}$${await derive(password, salt, ITERATIONS)}`;
+  return `pbkdf2$${strong}$${toHex(salt)}$${await derive(password, salt, strong)}`;
 }
 
 function timingSafeEqualHex(a: string, b: string): boolean {
