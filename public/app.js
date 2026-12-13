@@ -96,12 +96,13 @@ function currentTab() {
   return TABS.some((tab) => tab.id === hash) ? hash : 'dashboard';
 }
 
-async function api(path, { method = 'GET', body } = {}) {
+async function api(path, { method = 'GET', body, cache } = {}) {
   const response = await fetch(path, {
     method,
     credentials: 'same-origin',
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
+    cache,
   });
   if (response.status === 204) return null;
   let payload = null;
@@ -186,7 +187,9 @@ function initTheme() {
 /* ------------------------------ 启动 ------------------------------ */
 
 async function refreshBootstrap() {
-  const data = await api('/api/public/bootstrap');
+  // cache: 'no-store' 绕过浏览器 HTTP 缓存（Zone 的 Browser Cache TTL 会把 max-age 放大到数小时），
+  // 请求仍会命中 Cloudflare 边缘缓存，不会额外消耗 Worker 调用。
+  const data = await api('/api/public/bootstrap', { cache: 'no-store' });
   state.site = data.site || {};
   state.categories = data.categories || [];
   state.friends = data.friends || [];
