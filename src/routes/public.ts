@@ -20,7 +20,11 @@ export async function handlePublic(request: Request, env: Env, path: string): Pr
     const fresh = new URL(request.url).searchParams.has('fresh');
     if (!fresh) {
       const hit = await readCache();
-      if (hit) return hit;
+      if (hit) {
+        const response = new Response(hit.body, hit);
+        response.headers.set('X-Nav-Cache', 'HIT');
+        return response;
+      }
     }
     const response = await buildBootstrap(env);
     if (response.ok) await writeCache(response.clone());
@@ -121,6 +125,7 @@ async function buildBootstrap(env: Env): Promise<Response> {
       // 边缘用 CDN-Cache-Control 单独控制，避免被 Zone 的 Browser Cache TTL 覆盖成数小时。
       'Cache-Control': 'no-cache',
       'CDN-Cache-Control': 'max-age=300, stale-while-revalidate=86400',
+      'X-Nav-Cache': 'MISS',
     },
   });
 }
@@ -136,7 +141,11 @@ async function readCache(): Promise<Response | null> {
 
 async function writeCache(response: Response): Promise<void> {
   try {
-    await caches.default.put(BOOTSTRAP_CACHE_URL, response);
+    // 返回给浏览器的副本是 no-cache，存进 Cache API 的副本显式带 max-age，
+    // 否则部分情况下 no-cache 响应不会被 Cache API 实质缓存，D1 就会被反复读。
+    const cached = new Response(response.body, response);
+    cached.headers.set('Cache-Control', 'public, max-age=300');
+    await caches.default.put(BOOTSTRAP_CACHE_URL, cached);
   } catch (error) {
     console.warn('[prism-nav] 缓存写入失败：', error);
   }

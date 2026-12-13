@@ -130,7 +130,11 @@ export async function handleSite(request: Request, env: Env, path: string): Prom
 
   if (!url.searchParams.has('fresh')) {
     const cached = await readCache(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+      const hit = new Response(cached.body, cached);
+      hit.headers.set('X-Site-Cache', 'HIT');
+      return hit;
+    }
   }
 
   const link = await env.DB.prepare(
@@ -176,6 +180,7 @@ export async function handleSite(request: Request, env: Env, path: string): Prom
       'Cache-Control': 'no-cache',
       'CDN-Cache-Control': 'max-age=600, stale-while-revalidate=86400',
       'X-Content-Type-Options': 'nosniff',
+      'X-Site-Cache': 'MISS',
     },
   });
   await writeCache(cacheKey, response.clone());
@@ -202,7 +207,10 @@ async function readCache(key: string): Promise<Response | null> {
 
 async function writeCache(key: string, response: Response): Promise<void> {
   try {
-    await caches.default.put(key, response);
+    // 客户端拿 no-cache（每次回边缘校验），缓存副本用可缓存头，保证 Cache API 真的存下来
+    const cached = new Response(response.body, response);
+    cached.headers.set('Cache-Control', 'public, max-age=600');
+    await caches.default.put(key, cached);
   } catch (error) {
     console.warn('[prism-nav] 详情页缓存写入失败：', error);
   }
