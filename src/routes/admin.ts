@@ -1,7 +1,8 @@
-import type { AdminRow, CategoryRow, Env, LinkRow, Role, SessionAdmin } from '../types';
+import type { AdminRow, CategoryRow, Env, FriendLinkRow, LinkRow, Role, SessionAdmin } from '../types';
 import { rows } from '../types';
 import { requireAdmin, requireRoles } from '../lib/auth';
 import { assertStrongPassword, hashPassword, resolveIterations } from '../lib/crypto';
+import { purgeBootstrapCache } from './public';
 import {
   cleanTags,
   fail,
@@ -24,6 +25,18 @@ const SETTINGS_KEYS = ['site_title', 'site_subtitle', 'site_description', 'annou
 export async function handleAdmin(request: Request, env: Env, path: string): Promise<Response> {
   const admin = await requireAdmin(request, env);
   const parts = path.split('/').filter(Boolean); // ['api','admin',<resource>,<id>,<action>]
+  const response = await dispatchAdmin(request, env, admin, parts);
+  // 任何成功的写操作都清一次公开数据缓存，改完即时生效
+  if (request.method !== 'GET' && response.ok) await purgeBootstrapCache();
+  return response;
+}
+
+async function dispatchAdmin(
+  request: Request,
+  env: Env,
+  admin: SessionAdmin,
+  parts: string[],
+): Promise<Response> {
   const resource = parts[2] ?? '';
 
   switch (resource) {
@@ -33,6 +46,8 @@ export async function handleAdmin(request: Request, env: Env, path: string): Pro
       return handleCategories(request, env, admin, parts);
     case 'links':
       return handleLinks(request, env, admin, parts);
+    case 'friend-links':
+      return handleFriendLinks(request, env, admin, parts);
     case 'admins':
       return handleAdmins(request, env, admin, parts);
     case 'settings':
@@ -437,6 +452,134 @@ async function handleAdmins(
       ]);
       return noContent();
     }
+  }
+
+  fail(404, '接口不存在', 'not_found');
+}
+
+/* ------------------------------ 友情链接 ------------------------------ */
+
+async function getFriendLink(env: Env, id: number): Promise<FriendLinkRow> {
+  const row = await env.DB.prepare('SELECT * FROM friend_links WHERE id = ?')
+    .bind(id)
+    .first<FriendLinkRow>();
+  if (!row) fail(404, '友情链接不存在', 'not_found');
+  return row;
+}
+
+async function handleFriendLinks(
+  request: Request,
+  env: Env,
+  admin: SessionAdmin,
+  parts: string[],
+): Promise<Response> {
+  requireRoles(admin, 'owner', 'admin');
+  const method = request.method;
+
+  if (method === 'GET' && parts.length === 3) {
+    const result = await env.DB.prepare(
+      'SELECT * FROM friend_links ORDER BY sort_order ASC, id ASC',
+    ).all<FriendLinkRow>();
+    return json({ friends: rows(result) });
+  }
+
+  if (method === 'PATCH' && parts[3] === 'reorder') {
+    const body = await readJson(request);
+    const ids = body.ids;
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 200) {
+      fail(400, 'ids 必须是 1-200 个 ID 的数组');
+    }
+    const ordered = ids.map((value, index) => requireInt(value, `第 ${index + 1} 个 ID`, 1));
+    await env.DB.batch(
+      ordered.map((id, index) =>
+        env.DB.prepare(
+          "UPDATE friend_links SET sort_order = ?, updated_at = datetime('now') WHERE id = ?",
+        ).bind((index + 1) * 10, id),
+      ),
+    );
+    return json({ ok: true, count: ordered.length });
+  }
+
+  if (method === 'POST' && parts.length === 3) {
+    const body = await readJson(request);
+    const url = validateHttpUrl(requireString(body.url, '链接地址', 2000, 4));
+    const duplicate = await env.DB.prepare('SELECT id FROM friend_links WHERE url = ?')
+      .bind(url)
+      .first<{ id: number }>();
+    if (duplicate) fail(409, '该友情链接已存在', 'duplicate_url');
+    const maxRow = await env.DB.prepare(
+      'SELECT COALESCE(MAX(sort_order), 0) AS n FROM friend_links',
+    ).first<{ n: number }>();
+    const result = await env.DB.prepare(
+      `INSERT INTO friend_links (name, url, description, logo, sort_order, visible)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        requireString(body.name, '名称', 40),
+        url,
+        optionalString(body.description, '描述', 200),
+        optionalString(body.logo, '图标', 300),
+        optionalInt(body.sort_order, '排序', Number(maxRow?.n ?? 0) + 10),
+        requireBool(body.visible, '是否显示', true) ? 1 : 0,
+      )
+      .run();
+    return json({ id: Number(result.meta?.last_row_id ?? 0), ok: true }, 201);
+  }
+
+  if (parts[3] && parts.length === 4) {
+    const id = parseId(parts[3], '友情链接 ID');
+    const current = await getFriendLink(env, id);
+
+    if (method === 'PUT') {
+      const body = await readJson(request);
+      const url =
+        body.url === undefined
+          ? current.url
+          : validateHttpUrl(requireString(body.url, '链接地址', 2000, 4));
+      if (url !== current.url) {
+        const duplicate = await env.DB.prepare(
+          'SELECT id FROM friend_links WHERE url = ? AND id <> ?',
+        )
+          .bind(url, id)
+          .first<{ id: number }>();
+        if (duplicate) fail(409, '该友情链接已存在', 'duplicate_url');
+      }
+      await env.DB.prepare(
+        `UPDATE friend_links
+            SET name = ?, url = ?, description = ?, logo = ?, sort_order = ?,
+                visible = ?, updated_at = datetime('now')
+          WHERE id = ?`,
+      )
+        .bind(
+          body.name === undefined ? current.name : requireString(body.name, '名称', 40),
+          url,
+          body.description === undefined
+            ? current.description
+            : optionalString(body.description, '描述', 200),
+          body.logo === undefined ? current.logo : optionalString(body.logo, '图标', 300),
+          optionalInt(body.sort_order, '排序', current.sort_order),
+          requireBool(body.visible, '是否显示', current.visible === 1) ? 1 : 0,
+          id,
+        )
+        .run();
+      return json({ ok: true });
+    }
+
+    if (method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM friend_links WHERE id = ?').bind(id).run();
+      return noContent();
+    }
+  }
+
+  if (parts[3] && parts[4] === 'toggle' && method === 'PATCH') {
+    const id = parseId(parts[3], '友情链接 ID');
+    await getFriendLink(env, id);
+    await env.DB.prepare(
+      "UPDATE friend_links SET visible = 1 - visible, updated_at = datetime('now') WHERE id = ?",
+    )
+      .bind(id)
+      .run();
+    return json({ ok: true });
   }
 
   fail(404, '接口不存在', 'not_found');

@@ -1,4 +1,4 @@
-/* 棱镜导航 · 单文件前端应用（无构建步骤）
+/* 混元导航 · 单文件前端应用（无构建步骤）
    设计：Apple 流体交互参数（sheet: damping 0.8 / response 0.3s；普通 UI: damping 1.0）
    配色：Cindy萬「北斋浮世绘蓝」语义令牌，见 styles.css */
 
@@ -10,7 +10,7 @@ const state = {
   admin: null,
   site: {},
   categories: [],
-  uncategorized: [],
+  friends: [],
   activeCategory: 'all',
   search: '',
   adminTab: 'dashboard',
@@ -23,6 +23,7 @@ const TABS = [
   { id: 'dashboard', label: '概览', icon: '◫' },
   { id: 'links', label: '导航条目', icon: '◇' },
   { id: 'categories', label: '分类', icon: '▤' },
+  { id: 'friends', label: '友情链接', icon: '⇄' },
   { id: 'admins', label: '管理员', icon: '◎' },
   { id: 'settings', label: '站点设置', icon: '⚙' },
 ];
@@ -45,6 +46,45 @@ function toast(message, type = 'success') {
     setTimeout(() => el.remove(), 280);
   }, 2800);
 }
+
+/* 点击统计合并上报：一次会话最多产生 1-2 次请求，避免每点一下就调用 Worker */
+const pendingClicks = new Set();
+let clickTimer = 0;
+let searchTimer = 0;
+
+function queueClick(id) {
+  const numeric = Number(id);
+  if (Number.isInteger(numeric) && numeric > 0) pendingClicks.add(numeric);
+  clearTimeout(clickTimer);
+  clickTimer = setTimeout(flushClicks, 4000);
+}
+
+function flushClicks() {
+  clearTimeout(clickTimer);
+  if (!pendingClicks.size) return;
+  const ids = [...pendingClicks].slice(0, 24);
+  pendingClicks.clear();
+  const payload = JSON.stringify({ ids });
+  try {
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon('/api/public/clicks', new Blob([payload], { type: 'application/json' }));
+      return;
+    }
+    fetch('/api/public/clicks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    /* 统计失败不影响使用 */
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushClicks();
+});
+window.addEventListener('pagehide', flushClicks);
 
 function isAdminPath() {
   const path = location.pathname.replace(/\/$/, '');
@@ -149,7 +189,9 @@ async function refreshBootstrap() {
   const data = await api('/api/public/bootstrap');
   state.site = data.site || {};
   state.categories = data.categories || [];
-  state.uncategorized = data.uncategorized || [];
+  state.friends = data.friends || [];
+  const title = state.site.site_title || '混元导航';
+  document.title = state.site.site_subtitle ? `${title} · ${state.site.site_subtitle}` : title;
 }
 
 async function init() {
@@ -178,99 +220,137 @@ async function route() {
 
 /* ------------------------------ 用户侧 ------------------------------ */
 
+const TINTS = ['#09568a', '#3472a1', '#2b7a78', '#5f8f6a', '#7a5ea8', '#a86b8a', '#b07a3d', '#4a7c94', '#6d6f9f', '#3d8f8a'];
+
+function hashOf(text) {
+  let hash = 0;
+  for (const char of String(text)) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  return hash;
+}
+
+function tintOf(name) {
+  return TINTS[hashOf(name) % TINTS.length];
+}
+
+function avatarOf(title) {
+  const text = String(title || '?').trim();
+  const latin = text.match(/[A-Za-z0-9]/);
+  return (latin ? latin[0] : text.slice(0, 1)).toUpperCase();
+}
+
 function allVisibleLinks() {
-  return [...state.categories.flatMap((category) => category.links), ...state.uncategorized];
+  return state.categories.flatMap((category) => category.links || []);
 }
 
 function filterLinks(links) {
   const query = state.search.trim().toLowerCase();
   if (!query) return links;
   return links.filter((link) =>
-    [link.title, link.description, link.tags, link.url].join(' ').toLowerCase().includes(query));
+    [link.title, link.description, link.url].join(' ').toLowerCase().includes(query));
 }
 
-function linkCard(link) {
-  const tags = (link.tags || '').split(',').filter(Boolean).slice(0, 2);
-  return `<a class="link-card" href="${esc(link.url)}" target="_blank" rel="noopener noreferrer"
-     data-action="track-click" data-id="${link.id}" style="--item-color:${esc(link.color || '#3472a1')}">
-    <div class="link-card__top">
-      <span class="link-card__icon">${esc(link.icon || '◈')}</span>
-      <span class="link-card__arrow" aria-hidden="true">↗</span>
+function dirCard(link) {
+  return `<a class="dir-card" href="${esc(link.url)}" target="_blank" rel="noopener noreferrer"
+     data-action="track-click" data-id="${link.id}" style="--item-color:${tintOf(link.title)}" title="${esc(link.title)}">
+    <div class="dir-card__avatar" aria-hidden="true">${esc(avatarOf(link.title))}</div>
+    <div class="dir-card__body">
+      <div class="dir-card__title">${esc(link.title)}</div>
+      <div class="dir-card__desc">${esc(link.description || '打开站点')}</div>
     </div>
-    <div class="link-card__title">${esc(link.title)}</div>
-    <div class="link-card__desc">${esc(link.description || '打开站点')}</div>
-    <div class="link-card__foot">
-      ${tags.map((tag) => `<span class="link-card__tag">${esc(tag)}</span>`).join('')}
-      <span class="link-card__clicks mono">${Number(link.clicks || 0)} 次访问</span>
-    </div>
+    <div class="dir-card__go" aria-hidden="true">↗</div>
   </a>`;
+}
+
+function dirGrid(links) {
+  if (!links.length) return `<div class="empty"><div class="empty__icon">◌</div><div>这里还没有站点</div></div>`;
+  return `<div class="dir-grid">${links.map(dirCard).join('')}</div>`;
+}
+
+function sectionBlock(title, meta, links) {
+  return `<section class="dir-section">
+    <div class="dir-section__head">
+      <h2 class="dir-section__title">${esc(title)}</h2>
+      <span class="dir-section__meta">${esc(meta)}</span>
+    </div>
+    ${dirGrid(filterLinks(links))}
+  </section>`;
 }
 
 function renderPublic() {
   const query = state.search.trim();
+  const total = allVisibleLinks().length;
   const categories = state.categories.filter(
-    (category) => state.activeCategory === 'all' || String(category.id) === state.activeCategory);
+    (category) => state.activeCategory === 'all' || String(category.id) === state.activeCategory,
+  );
 
   const sections = query
-    ? `<section class="section">
-        <div class="section__head"><h2 class="section__title">搜索结果</h2><span class="section__meta">${filterLinks(allVisibleLinks()).length} 个匹配项</span></div>
-        ${renderGrid(filterLinks(allVisibleLinks()))}
-      </section>`
-    : categories.map((category) => `<section class="section">
-        <div class="section__head">
-          <h2 class="section__title">${esc(category.icon)} ${esc(category.name)}</h2>
-          <span class="section__meta">${category.links.length} 个站点${category.description ? ` · ${esc(category.description)}` : ''}</span>
-        </div>
-        ${renderGrid(filterLinks(category.links))}
-      </section>`).join('');
+    ? sectionBlock('搜索结果', `${filterLinks(allVisibleLinks()).length} 个匹配项`, allVisibleLinks())
+    : categories
+        .map((category) =>
+          sectionBlock(
+            category.name,
+            `${(category.links || []).length} 个站点${category.description ? ` · ${category.description}` : ''}`,
+            category.links || [],
+          ),
+        )
+        .join('');
 
-  app.innerHTML = `<main class="public">
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand__mark">✦</span>
-        <span><span class="brand__name">${esc(state.site.site_title || '棱镜导航')}</span><br><span class="brand__sub">Prism Navigation</span></span>
-      </div>
-      <div class="topbar__actions">
-        <button class="icon-btn" data-action="toggle-theme" aria-label="切换深浅主题" title="切换深浅主题">◐</button>
-        <a class="btn btn-ghost" href="/admin">管理后台 →</a>
-      </div>
-    </header>
+  const navItems = [
+    { id: 'all', name: '全部站点', icon: '◈', count: total },
+    ...state.categories.map((category) => ({
+      id: category.id, name: category.name, icon: category.icon || '·', count: (category.links || []).length,
+    })),
+  ];
 
-    <section class="hero">
-      <span class="hero__eyebrow">Curated Workspace</span>
-      <h1 class="hero__title">${esc(state.site.site_title || '棱镜导航')}<br><em>一目了然的入口。</em></h1>
-      <p class="hero__subtitle">${esc(state.site.site_subtitle || '')}</p>
-    </section>
-
-    <div class="toolbar">
-      <label class="search glass">
-        <span aria-hidden="true">⌕</span>
-        <input id="nav-search" type="search" autocomplete="off" placeholder="搜索名称、描述或标签…" value="${esc(state.search)}" />
+  app.innerHTML = `<header class="site-header">
+    <div class="site-header__inner">
+      <a class="logo" href="/">
+        <span class="logo__mark">✦</span>
+        <span class="logo__text">
+          <span class="logo__name">${esc(state.site.site_title || '混元导航')}</span>
+          <span class="logo__sub">Navigation</span>
+        </span>
+      </a>
+      <label class="header-search">
+        <span class="header-search__icon" aria-hidden="true">⌕</span>
+        <input id="nav-search" type="search" autocomplete="off" placeholder="搜索工具、类别或网址…" value="${esc(state.search)}" aria-label="搜索站点" />
         <kbd>/</kbd>
       </label>
-      <button class="chip" data-action="clear-search">清除筛选</button>
+      <div class="header-actions">
+        <button class="icon-btn" data-action="toggle-theme" aria-label="切换深浅主题" title="切换深浅主题">◐</button>
+        <a class="btn btn-outline" href="/admin">管理</a>
+      </div>
     </div>
+  </header>
 
-    ${state.site.announcement ? `<div class="notice glass"><span class="notice__dot"></span>${esc(state.site.announcement)}</div>` : ''}
+  <div class="layout">
+    <aside class="cat-nav" aria-label="分类导航">
+      <div class="cat-nav__title">分类</div>
+      <div class="cat-nav__list">
+        ${navItems.map((item) => `<button class="cat-nav__item" data-action="filter-category" data-id="${item.id}" aria-pressed="${state.activeCategory === String(item.id)}">
+          <span class="cat-nav__ico" aria-hidden="true">${esc(item.icon)}</span>
+          <span class="cat-nav__label">${esc(item.name)}</span>
+          <span class="cat-nav__count">${item.count}</span>
+        </button>`).join('')}
+      </div>
+    </aside>
 
-    <div class="filters" role="group" aria-label="分类筛选">
-      <button class="chip" data-action="filter-category" data-id="all" aria-pressed="${state.activeCategory === 'all'}">全部</button>
-      ${state.categories.map((category) => `<button class="chip" data-action="filter-category" data-id="${category.id}"
-        aria-pressed="${state.activeCategory === String(category.id)}">${esc(category.icon)} ${esc(category.name)}</button>`).join('')}
-    </div>
-
-    ${sections || `<div class="empty"><div class="empty__icon">◌</div><div>没有找到匹配的站点</div><div class="hint">换个关键词试试</div></div>`}
-
-    <footer class="public__footer">
-      <span>${esc(state.site.site_description || '')}</span>
-      <span>共 ${allVisibleLinks().length} 个站点 · Cloudflare Workers</span>
-    </footer>
-  </main>`;
-}
-
-function renderGrid(links) {
-  if (!links.length) return `<div class="empty"><div class="empty__icon">◌</div><div>这里还没有站点</div></div>`;
-  return `<div class="link-grid">${links.map(linkCard).join('')}</div>`;
+    <main class="content">
+      ${state.site.announcement ? `<div class="notice"><span class="notice__dot"></span>${esc(state.site.announcement)}</div>` : ''}
+      ${sections || `<div class="empty"><div class="empty__icon">◌</div><div>没有找到匹配的站点</div><div class="hint">换个关键词试试</div></div>`}
+      <footer class="site-footer">
+        ${state.friends.length ? `<div class="friend-links">
+          <span class="friend-links__label">友情链接</span>
+          ${state.friends.map((friend) => `<a href="${esc(friend.url)}" target="_blank" rel="noopener noreferrer" title="${esc(friend.description || friend.name)}">${esc(friend.name)}</a>`).join('')}
+        </div>` : ''}
+        <div class="site-footer__meta">
+          <span>${esc(state.site.site_description || '')}</span>
+          <span>共 ${total} 个站点</span>
+          <span>Edge by Cloudflare Workers</span>
+        </div>
+      </footer>
+    </main>
+  </div>`;
 }
 
 /* ------------------------------ 登录 ------------------------------ */
@@ -306,6 +386,7 @@ async function loadAdminTab(tab) {
     if (tab === 'dashboard') state.adminData[tab] = await api('/api/admin/dashboard');
     if (tab === 'links') state.adminData[tab] = await api('/api/admin/links');
     if (tab === 'categories') state.adminData[tab] = await api('/api/admin/categories');
+    if (tab === 'friends') state.adminData[tab] = await api('/api/admin/friend-links');
     if (tab === 'admins') state.adminData[tab] = await api('/api/admin/admins');
     if (tab === 'settings') state.adminData[tab] = await api('/api/admin/settings');
   } catch (error) {
@@ -328,7 +409,7 @@ function renderAdmin() {
   app.innerHTML = `<div class="admin">
     <div class="admin-shell">
       <aside class="sidebar glass">
-        <div class="sidebar__brand"><span class="brand__mark">✦</span><span class="brand__name">棱镜导航</span></div>
+        <div class="sidebar__brand"><span class="brand__mark">✦</span><span class="brand__name">${esc(state.site.site_title || '混元导航')}</span></div>
         <nav class="nav" aria-label="后台导航">
           ${TABS.filter((item) => item.id !== 'admins' || canManageAdmins).map((item) => `
             <button class="nav__item" data-action="switch-tab" data-tab="${item.id}" aria-current="${item.id === tab ? 'page' : 'false'}">
@@ -347,7 +428,7 @@ function renderAdmin() {
 
       <main class="admin-main">
         <header class="admin-top glass">
-          <div><h1>${esc(meta.label)}</h1><p>${esc(state.site.site_title || '棱镜导航')} · 管理控制台</p></div>
+          <div><h1>${esc(meta.label)}</h1><p>${esc(state.site.site_title || '混元导航')} · 管理控制台</p></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button class="icon-btn" data-action="toggle-theme" aria-label="切换深浅主题" title="切换深浅主题">◐</button>
             <button class="btn btn-ghost" data-action="change-password">修改密码</button>
@@ -364,6 +445,7 @@ function renderPanel(tab) {
   if (tab === 'dashboard') return renderDashboard();
   if (tab === 'links') return renderLinks();
   if (tab === 'categories') return renderCategories();
+  if (tab === 'friends') return renderFriends();
   if (tab === 'admins') return renderAdmins();
   return renderSettings();
 }
@@ -447,6 +529,31 @@ function renderCategories() {
       </div>`).join('') || `<div class="empty"><div class="empty__icon">▤</div><div>还没有分类</div></div>`}
     </div>
     ${canEdit ? '' : `<p class="hint" style="margin-top:14px">编辑角色只能维护导航条目，分类由所有者或管理员维护。</p>`}
+  </section>`;
+}
+
+function renderFriends() {
+  const friends = state.adminData.friends?.friends || [];
+  return `<section class="panel card">
+    <div class="panel__head">
+      <div class="panel__title">友情链接 <span class="hint">(${friends.length})</span></div>
+      <button class="btn btn-primary" data-action="new-friend">＋ 添加友链</button>
+    </div>
+    <div class="rows">
+      ${friends.map((friend) => `<div class="row${friend.visible ? '' : ' row--muted'}" data-id="${friend.id}" style="--item-color:${tintOf(friend.name)}">
+        <span class="row__icon">${esc(avatarOf(friend.name))}</span>
+        <div class="row__body">
+          <div class="row__title">${esc(friend.name)}</div>
+          <div class="row__meta"><span class="row__url">${esc(friend.url)}</span>${friend.description ? ` · ${esc(friend.description)}` : ''}</div>
+        </div>
+        <button class="switch" data-action="toggle-friend" data-id="${friend.id}" role="switch" aria-checked="${friend.visible ? 'true' : 'false'}" title="显示 / 隐藏"><i></i></button>
+        <div class="row__actions">
+          <button class="icon-btn" data-action="edit-friend" data-id="${friend.id}" title="编辑" aria-label="编辑">✎</button>
+          <button class="icon-btn is-danger" data-action="delete-friend" data-id="${friend.id}" title="删除" aria-label="删除">⌫</button>
+        </div>
+      </div>`).join('') || `<div class="empty"><div class="empty__icon">⇄</div><div>还没有友情链接</div></div>`}
+    </div>
+    <p class="hint" style="margin-top:14px">友情链接展示在前台页脚，隐藏后不显示但保留记录。</p>
   </section>`;
 }
 
@@ -655,6 +762,41 @@ async function openCategoryForm(category) {
   });
 }
 
+function openFriendForm(friend) {
+  const body = `<div class="two-col">
+      ${input('name', '站点名称', friend?.name || '', { maxlength: 40 })}
+      ${input('url', '链接地址', friend?.url || 'https://', { type: 'url', maxlength: 2000, hint: '仅支持 http / https' })}
+    </div>
+    <div class="field"><label for="f-description">描述</label>
+      <input id="f-description" name="description" maxlength="200" value="${esc(friend?.description || '')}" placeholder="可选，鼠标悬停时显示" />
+    </div>
+    ${checkboxField('visible', '在前台页脚显示', friend ? friend.visible === 1 : true)}`;
+
+  buildSheet({
+    title: friend ? '编辑友情链接' : '添加友情链接',
+    description: friend ? '' : '友情链接展示在前台页脚。',
+    content: body,
+    onSubmit: async (values) => {
+      try {
+        await api(friend ? `/api/admin/friend-links/${friend.id}` : '/api/admin/friend-links', {
+          method: friend ? 'PUT' : 'POST',
+          body: {
+            name: values.name,
+            url: values.url,
+            description: values.description || '',
+            visible: !!values.visible,
+          },
+        });
+        closeSheet();
+        state.dirty = true;
+        await reloadAdminTab('friends');
+        await refreshBootstrap();
+        toast(friend ? '友情链接已更新' : '友情链接已添加');
+      } catch (error) { toast(error.message, 'error'); }
+    },
+  });
+}
+
 function openAdminForm(admin) {
   const isNew = !admin;
   const body = `${input('username', '用户名', admin?.username || '', { required: isNew, hint: isNew ? '3-32 位小写字母、数字或下划线' : '' })}
@@ -759,11 +901,16 @@ app.addEventListener('input', (event) => {
   const target = event.target;
   if (target.id === 'nav-search') {
     const caret = target.selectionStart;
-    state.search = target.value;
-    renderPublic();
-    const inputEl = document.getElementById('nav-search');
-    inputEl?.focus();
-    inputEl?.setSelectionRange(caret, caret);
+    const value = target.value;
+    clearTimeout(searchTimer);
+    // 456 条卡片重绘较重，输入时做轻量防抖，避免每个字符都整页重排
+    searchTimer = setTimeout(() => {
+      state.search = value;
+      renderPublic();
+      const inputEl = document.getElementById('nav-search');
+      inputEl?.focus();
+      inputEl?.setSelectionRange(caret, caret);
+    }, 130);
   }
   if (target.dataset.filter === 'links') {
     const caret = target.selectionStart;
@@ -781,7 +928,7 @@ app.addEventListener('click', async (event) => {
   const { action, id, tab } = target.dataset;
 
   if (action === 'track-click') {
-    api(`/api/public/click/${id}`, { method: 'POST' }).catch(() => {});
+    queueClick(id);
     return;
   }
   if (action === 'toggle-theme') {
@@ -856,6 +1003,34 @@ app.addEventListener('click', async (event) => {
         toast('分类已删除');
       } catch (error) { toast(error.message, 'error'); }
     });
+    return;
+  }
+
+  if (action === 'new-friend') { openFriendForm(null); return; }
+  if (action === 'edit-friend') {
+    const friend = (state.adminData.friends?.friends || []).find((item) => item.id === Number(id));
+    if (friend) openFriendForm(friend);
+    return;
+  }
+  if (action === 'delete-friend') {
+    confirmSheet('删除友情链接', '删除后前台页脚不再展示，此操作不可恢复。', async () => {
+      try {
+        await api(`/api/admin/friend-links/${id}`, { method: 'DELETE' });
+        state.dirty = true;
+        await reloadAdminTab('friends');
+        await refreshBootstrap();
+        toast('友情链接已删除');
+      } catch (error) { toast(error.message, 'error'); }
+    });
+    return;
+  }
+  if (action === 'toggle-friend') {
+    try {
+      await api(`/api/admin/friend-links/${id}/toggle`, { method: 'PATCH' });
+      state.dirty = true;
+      await reloadAdminTab('friends');
+      await refreshBootstrap();
+    } catch (error) { toast(error.message, 'error'); }
     return;
   }
 

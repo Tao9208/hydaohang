@@ -67,7 +67,7 @@
 
 1. 推送代码到 `main`，或到 **Actions → Deploy to Cloudflare Workers → Run workflow** 手动触发。
 2. 工作流依次执行：
-   `校验变量` → `npm ci` → `typecheck` → `生成部署配置（注入 D1 ID）` → `D1 迁移（建表）` → `部署 Worker 与静态资源` → `写入引导管理员凭据`。
+   `校验变量` → `npm ci` → `typecheck` → `生成部署配置（注入 D1 ID）` → `D1 迁移（建表 + 导入目录数据）` → `部署 Worker 与静态资源` → `写入引导管理员凭据`。
 3. Actions 全绿后，打开 Cloudflare 给出的地址（形如 `https://<worker-name>.<account>.workers.dev`）。
 
 ### 步骤 5：初始化管理员（首次必做）
@@ -78,7 +78,7 @@
   只要步骤 3 里配了 `BOOTSTRAP_ADMIN_USERNAME` / `BOOTSTRAP_ADMIN_PASSWORD`，首次打开 `/admin` 用这对账号密码登录，系统会自动创建 owner 账号并直接登录成功。创建只发生一次（`admins` 表非空后不再执行），请登录后立即改密。
 
 - **方式 B：写入种子数据**
-  在 D1 控制台执行 `seed/seed.sql` 中的 `admins` 那条 `INSERT`（默认 `admin` / `Admin@123456`），或用 CLI：
+  在 D1 控制台执行 `seed/seed.sql` 中的 `admins` 那条 `INSERT`（默认 `admin` / `Admin@123456`），或用 CLI（目录数据 456 条已由迁移 0004 自动导入，无需手动灌数据）：
   ```bash
   D1_DATABASE_ID=<你的 Database ID> npm run seed:remote
   ```
@@ -145,7 +145,7 @@ npm install
 
 # 1. 应用迁移（本地 SQLite，无需真实 D1）
 npm run migrate:local
-npm run seed:local          # 可选：演示数据 + 默认 admin
+npm run seed:local          # 可选：仅创建默认 admin（目录数据由迁移 0004 写入）
 
 # 2. 启动开发服务器
 npm run dev                 # http://127.0.0.1:8787

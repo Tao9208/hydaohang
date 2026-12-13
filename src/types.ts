@@ -62,6 +62,18 @@ export interface LinkRow {
   category_name?: string;
 }
 
+export interface FriendLinkRow {
+  id: number;
+  name: string;
+  url: string;
+  description: string;
+  logo: string;
+  sort_order: number;
+  visible: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export function rows<T>(result: D1Result): T[] {
   return (result.results ?? []) as unknown as T[];
 }

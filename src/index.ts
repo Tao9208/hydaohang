@@ -13,6 +13,7 @@ const REQUIRED_TABLES = [
   'links',
   'settings',
   'login_attempts',
+  'friend_links',
 ] as const;
 
 async function handleApi(request: Request, env: Env, path: string): Promise<Response> {
