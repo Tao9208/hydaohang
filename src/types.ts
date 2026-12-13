@@ -1,0 +1,60 @@
+export interface Env {
+  DB: D1Database;
+  ASSETS: Fetcher;
+}
+
+export type Role = 'owner' | 'admin' | 'editor';
+
+export interface AdminRow {
+  id: number;
+  username: string;
+  display_name: string;
+  role: Role;
+  status: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SessionAdmin {
+  id: number;
+  username: string;
+  display_name: string;
+  role: Role;
+  status: number;
+  expires_at: number;
+}
+
+export interface CategoryRow {
+  id: number;
+  name: string;
+  slug: string;
+  description: string;
+  icon: string;
+  color: string;
+  sort_order: number;
+  visible: number;
+  created_at: string;
+  updated_at: string;
+  link_count?: number;
+}
+
+export interface LinkRow {
+  id: number;
+  category_id: number;
+  title: string;
+  url: string;
+  description: string;
+  icon: string;
+  color: string;
+  tags: string;
+  sort_order: number;
+  visible: number;
+  clicks: number;
+  created_at: string;
+  updated_at: string;
+  category_name?: string;
+}
+
+export function rows<T>(result: D1Result): T[] {
+  return (result.results ?? []) as unknown as T[];
+}

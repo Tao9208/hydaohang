@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "prism-nav-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-13",
+
+  // 静态资源：public/ 目录直接由边缘节点分发；index.html 作为 SPA 外壳
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // 仅 /api/* 走 Worker，页面与普通静态资源不消耗 Worker 调用
+    "run_worker_first": ["/api/*"]
+  },
+
+  // D1 关系型存储：管理员、会话、分类、导航条目、站点设置
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "prism-nav-db",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "observability": { "enabled": true }
+}

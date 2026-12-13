@@ -1,0 +1,221 @@
+# 棱镜导航 · Prism Nav Hub
+
+面向 **Cloudflare Workers** 的全栈导航 Web 应用：用户侧沉浸式卡片导航、管理后台、管理员账号与基础权限控制。前端为原生 HTML/CSS/ES Module（零构建），后端为单个 TypeScript Worker + D1(SQLite)，静态资源由 Workers Static Assets 边缘分发。
+
+## 1. 架构与数据流
+
+```
+浏览器 ── / , /admin ──────────> Workers Static Assets（public/index.html，SPA 回退）
+       └─ /api/* ──────────────> Worker（src/index.ts 路由）
+                                   ├─ /api/public/*  公开数据、点击计数
+                                   ├─ /api/auth/*    登录、登出、会话、改密
+                                   └─ /api/admin/*   鉴权 + 角色校验 + D1 CRUD
+                                          │
+                                          ▼
+                                   D1: prism-nav-db
+                        admins / sessions / categories / links / settings / login_attempts
+```
+
+- `wrangler.jsonc` 中 `assets.run_worker_first: ["/api/*"]`：只有 API 触发 Worker 计费调用，页面与静态资源直接走边缘 CDN。
+- `assets.not_found_handling: "single-page-application"`：`/admin` 等前端路由自动回退到 `index.html`。
+- 会话：随机 32 字节 token 仅以 **SHA-256 摘要** 入库，cookie `HttpOnly + SameSite=Lax + Secure(HTTPS)`，7 天有效。
+- 密码：Web Crypto PBKDF2-SHA256，150,000 次迭代，每账号独立 16 字节盐，恒定时间比较。
+- 登录限流：同一 IP 15 分钟内失败 10 次即锁定，成功登录后清空失败记录。
+- 角色：`owner`（全部权限）> `admin`（内容/分类/站点设置）> `editor`（仅导航条目），并强制保留至少一名启用的所有者。
+- 跨站写请求：携带 `Origin` 且来源不一致的 API 写操作直接返回 403，配合 SameSite cookie 构成基础 CSRF 防护。
+
+## 2. 文件结构
+
+```
+cf-nav-hub/
+├── wrangler.jsonc                  # Worker + 静态资源 + D1 绑定（部署配置）
+├── package.json / tsconfig.json    # 依赖与脚本
+├── .assetsignore / .gitignore
+├── .github/workflows/deploy.yml    # GitHub 推送 main 自动部署
+├── migrations/
+│   └── 0001_init.sql               # D1 表结构与索引（首次部署必执行）
+├── seed/
+│   └── seed.sql                    # 可选演示数据 + 默认管理员
+├── src/
+│   ├── index.ts                    # 请求入口：API 路由 / 静态资源回退
+│   ├── types.ts                    # Env 与数据行类型
+│   ├── lib/
+│   │   ├── http.ts                 # JSON 响应、校验、错误、cookie
+│   │   ├── crypto.ts               # PBKDF2 / SHA-256 / token
+│   │   └── auth.ts                 # 会话、角色、登录限流
+│   └── routes/
+│       ├── public.ts               # 公开引导数据 + 点击计数
+│       ├── auth.ts                 # 登录/登出/会话/修改密码
+│       └── admin.ts                # 概览/条目/分类/账号/设置 CRUD
+└── public/
+    ├── index.html                  # SPA 外壳
+    ├── styles.css                  # 设计系统：北斋蓝令牌 + Apple 流体材质
+    ├── app.js                      # 用户导航页 + 管理后台 + 拖拽排序 + 弹层
+    └── favicon.svg
+```
+
+## 3. 数据模型（D1 / SQLite）
+
+| 表 | 关键字段 | 说明 |
+|---|---|---|
+| `admins` | id, username(unique), display_name, password_hash, role, status | 管理员账号；角色 owner/admin/editor |
+| `sessions` | admin_id, token_hash(unique), expires_at | 只存 token 摘要，登出即删除 |
+| `categories` | name, slug(unique), icon, color, sort_order, visible | 分类与展示顺序 |
+| `links` | category_id, title, url, description, icon, color, tags, sort_order, visible, clicks | 导航条目；外键级联删除 |
+| `settings` | key, value | 站点名称/副标题/描述/公告 |
+| `login_attempts` | ip, username, success, created_at | 登录限流与清理 |
+
+索引覆盖 `links(category_id, sort_order)`、`links(visible, sort_order)`、`categories(visible, sort_order)`、`sessions(token_hash)` 等高频查询。
+
+## 4. API 契约
+
+| 方法 | 路径 | 权限 | 用途 |
+|---|---|---|---|
+| GET | `/api/health` | 公开 | 健康检查 |
+| GET | `/api/public/bootstrap` | 公开 | 站点设置 + 可见分类/条目 |
+| POST | `/api/public/click/:id` | 公开 | 点击计数 +1 |
+| POST | `/api/auth/login` | 公开 | 登录并下发 cookie |
+| POST | `/api/auth/logout` | 公开 | 销毁会话 |
+| GET | `/api/auth/me` | 公开 | 当前登录状态 |
+| PUT | `/api/auth/password` | 已登录 | 修改自己的密码 |
+| GET | `/api/admin/dashboard` | 已登录 | 统计概览 |
+| GET/POST | `/api/admin/links` | 已登录 | 条目列表 / 新增 |
+| PUT/DELETE | `/api/admin/links/:id` | 已登录 | 编辑 / 删除 |
+| PATCH | `/api/admin/links/:id/toggle` | 已登录 | 显示切换 |
+| PATCH | `/api/admin/links/reorder` | 已登录 | `{ids, category_id?}` 批量排序 |
+| GET/POST | `/api/admin/categories` | 已登录 | 分类列表 / 新增 |
+| PUT/DELETE | `/api/admin/categories/:id` | owner/admin | 编辑 / 删除（级联删条目） |
+| PATCH | `/api/admin/categories/reorder` | owner/admin | `{ids}` 批量排序 |
+| GET/POST | `/api/admin/admins` | owner | 账号列表 / 新增 |
+| PUT/DELETE | `/api/admin/admins/:id` | owner | 编辑 / 删除 |
+| PUT | `/api/admin/admins/:id/password` | owner | 重置密码 |
+| GET/PUT | `/api/admin/settings` | owner/admin | 站点设置 |
+
+所有写接口均使用 D1 预编译语句绑定参数；URL 仅允许 http/https；前端输出统一转义。
+
+## 5. 本地运行
+
+环境要求：Node.js 20+、npm 10+。
+
+```bash
+cd cf-nav-hub
+npm install
+
+# 1) 创建 D1 数据库（如已创建可跳过）
+npx wrangler d1 create prism-nav-db
+# 2) 把输出的 database_id 填入 wrangler.jsonc（仅本地，CI 由变量自动注入）
+
+# 3) 本地迁移 + 可选种子数据
+npm run migrate:local
+npm run seed:local
+
+# 4) 启动本地开发服务器（默认 http://127.0.0.1:8787）
+npm run dev
+```
+
+打开 `http://127.0.0.1:8787/` 查看导航页，`/admin` 进入后台。默认管理员：**admin / Admin@123456**（请登录后立即修改）。`npm run typecheck` 可检查 TypeScript。
+
+## 6. 部署到 Cloudflare Workers（仓库：Tao9208/hydaohang）
+
+> 完整逐步操作、权限矩阵与运维要求见 **[DEPLOYMENT.md](./DEPLOYMENT.md)**。
+
+### 6.1 一次性准备
+
+1. Cloudflare 控制台创建 D1 数据库（建议名称 `prism-nav-db`），复制 `database_id`。
+2. 创建 API Token：**My Profile → API Tokens → Create Token**，使用 `Edit Cloudflare Workers` 模板并追加 `D1:Edit`、`Account:Read`。
+3. 仓库 **Settings → Secrets and variables → Actions** 添加：
+   - Secrets：`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`
+   - Variables：`CLOUDFLARE_D1_DATABASE_ID`（第 1 步复制的 ID）
+4. CI 会在部署时自动把变量注入 `wrangler.jsonc`；本地开发才需要手动填写 `database_id`，无需提交真实 ID。
+
+### 6.2 GitHub Actions 部署（推荐）
+
+推送到 `main` 自动执行：安装依赖 → 类型检查 → 注入 D1 ID → D1 迁移 → 部署 Worker 与静态资源。
+
+**首次部署后必须初始化账号**（二选一）：
+
+- 在 Actions 页面手动运行 **Deploy to Cloudflare Workers**，勾选 `seed_demo_data`；
+- 或在本地执行 `npm run seed:remote`。
+
+默认管理员：**admin / Admin@123456**，登录后请立即修改密码。种子脚本可重复执行，不会覆盖已有数据。
+
+### 6.3 CLI 部署
+
+```bash
+npm install
+# wrangler.jsonc 中需已填入真实 database_id
+npm run migrate:remote
+npm run seed:remote     # 仅首次；生产环境执行后请尽快改密
+npm run deploy
+```
+
+### 6.4 Cloudflare Dashboard Git 集成
+
+若不使用仓库 Actions，在 Cloudflare 控制台 **Workers & Pages → Create → Connect to Git** 选择本仓库；构建命令留空（使用 Wrangler 配置），部署命令 `npm run deploy`。此方式需先把真实 `database_id` 提交到 `wrangler.jsonc`。
+
+## 7. 设计与交互说明
+
+- **配色**：Cindy萬「北斋浮世绘蓝」9 色。浅底 `#fbf8f1` / 卡片 `#ffffff` / 主色 `#09568a` / 强调 `#3472a1`；深色模式主色反转为 `#7ebde7`、底色 `#0c151b`。正文对比度 ≥ 4.5:1，浅色原色只做背景与装饰，不承载文字。三色比例约 65% / 25% / 10%。
+- **Apple 流体交互**：
+  - 底部弹层（sheet）使用 `damping ratio 0.8 / response 0.3s`，普通 UI 使用临界阻尼 `1.0 / 0.4s`；通过 `springFrames()` 生成 WAAPI 关键帧，动画可被新的交互中断。
+  - 卡片按下即反馈（`scale(0.96)`）、悬停 1:1 跟手抬升、边界拖拽使用 0.5 阻尼的橡胶效果。
+  - 毛玻璃 `backdrop-filter: blur(24px) saturate(160%)`，阴影只用主色 10% 透明派生，禁止纯黑硬阴影。
+  - 光学排版：标题 `clamp(34px, 6.2vw, 64px)`、字距 `-0.045em`、行高 1.06；正文 15px/1.6。
+  - 无障碍：`prefers-reduced-motion` 关闭动效、`prefers-contrast: more` 加粗描边、完整 `:focus-visible` 焦点环。
+- **跨端适配**：断点 640/768/900px，移动端优先；`viewport-fit=cover` + `env(safe-area-inset-*)`；`100dvh` 带 `100vh` 兜底；触摸目标 ≥ 44px；输入框 16px 防 iOS 缩放；`@media (hover: hover)` 隔离悬停效果。适用于 PC、移动 H5 与 App 内置 WebView；小程序/鸿蒙原生容器需另行适配。
+
+## 8. 常见问题
+
+- **`no such table`**：生产库未执行 `npm run migrate:remote`，或 `wrangler.jsonc` 的 `database_id` 指向了错误的库。
+- **登录后立刻退出**：本地 HTTP 环境下 cookie 不带 `Secure`（代码按协议自动判断）；生产 HTTPS 会自动带上，确认浏览器未禁用第三方/站点 cookie。
+- **`/admin` 刷新 404**：确认 `assets.not_found_handling` 为 `single-page-application` 且 compatibility_date ≥ 2025-04-01。
+- **改了前端没生效**：静态资源有 CDN 缓存，强制刷新；文件名加版本号可彻底规避。
+- **忘记管理员密码**：用 D1 控制台重新执行种子脚本不会覆盖已有账号；可临时新增一个 owner 账号，再用其重置原账号密码。
+
+## 9. 操作要求与运维规范
+
+### 9.1 角色权限
+
+| 操作 | owner | admin | editor |
+|---|---|---|---|
+| 查看导航 / 修改自己密码 | ✅ | ✅ | ✅ |
+| 导航条目增删改、显隐、排序 | ✅ | ✅ | ✅ |
+| 分类维护与排序 | ✅ | ✅ | ❌ |
+| 站点设置 | ✅ | ✅ | ❌ |
+| 管理员账号管理 / 重置密码 | ✅ | ❌ | ❌ |
+
+系统强制保留至少一名启用的 owner；禁用或删除最后一个 owner 会被拒绝。
+
+### 9.2 安全要求
+
+- 首次登录后**立即修改默认密码**，建议使用 12 位以上大小写字母、数字与符号组合；不同管理员不得共用账号。
+- 人员变动时先禁用账号，再由 owner 重置密码或删除；定期清理长期未登录账号。
+- `CLOUDFLARE_API_TOKEN` 仅授予所需最小权限（Workers Scripts:Edit / D1:Edit / Account:Read），不得提交到仓库或写在前端代码中；建议定期轮换。
+- 生产环境必须使用 HTTPS；会话 cookie 为 HttpOnly + SameSite=Lax，写操作带 Origin 校验，不要用 HTTP 反向代理降级访问后台。
+- 公开导航内容不得包含内部系统地址、凭据或敏感信息；条目 URL 仅允许 http/https。
+
+### 9.3 日常操作
+
+- 入口：站点根路径 `/` 为用户导航，`/admin` 为管理后台（未登录自动跳转登录页）。
+- 导航条目：新增时填写标题、URL、分类；列表可切换显隐、拖拽排序、编辑与删除；删除分类会级联删除其下条目，操作前请确认。
+- 分类：维护名称、图标、颜色与展示顺序；隐藏分类下所有条目不会在用户侧展示。
+- 站点设置：修改名称、副标题、描述与公告后，用户端刷新即可生效；静态资源有 CDN 缓存，必要时强制刷新。
+- 点击计数仅供运营参考，不用于计费或审计。
+
+### 9.4 备份与恢复
+
+```bash
+# 导出生产 D1 数据（本地留档）
+npx wrangler d1 export prism-nav-db --remote --output=backup.sql
+
+# 需要时按迁移脚本重建结构并导入
+npm run migrate:remote
+```
+
+建议在进行批量删除、账号调整前先导出备份。种子脚本使用 `INSERT OR IGNORE`，重复执行不会覆盖现有数据。
+
+### 9.5 更新与回滚
+
+- 代码更新：推送到 `main` 触发 CI，自动迁移并部署；迁移文件只可新增，不要修改已执行的历史迁移。
+- 回滚：在 Cloudflare Workers 控制台 **Deployments / Versions** 选择历史版本回滚；数据库变更需单独评估，避免回退应用与 schema 不一致。
+- 前端发布后如用户侧未更新，多为 CDN 缓存，强制刷新或为静态资源加版本号。
