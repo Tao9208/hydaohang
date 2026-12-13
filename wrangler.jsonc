@@ -18,7 +18,7 @@
     {
       "binding": "DB",
       "database_name": "prism-nav-db",
-      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "database_id": "f8114a31-1130-4de0-8264-e1794ac78086",
       "migrations_dir": "migrations"
     }
   ],
