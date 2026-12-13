@@ -15,7 +15,7 @@ import { renderMarkdown } from '../lib/markdown';
  */
 
 // 模板结构变更时递增版本号，避免部署后仍命中旧模板的缓存
-const CACHE_ORIGIN = 'https://nav-cache.internal/site/v2/';
+const CACHE_ORIGIN = 'https://nav-cache.internal/site/v3/';
 
 type DetailLink = LinkRow & { category_name: string | null; category_slug: string | null };
 
@@ -171,8 +171,10 @@ export async function handleSite(request: Request, env: Env, path: string): Prom
     status: 200,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'public, max-age=300',
-      'CDN-Cache-Control': 'max-age=1800',
+      // 与 bootstrap 同策略：浏览器每次回边缘校验，边缘缓存 10 分钟。
+      // 不用 public/max-age，是为了避开 Zone 的 Browser Cache TTL 把页面放大成数小时。
+      'Cache-Control': 'no-cache',
+      'CDN-Cache-Control': 'max-age=600, stale-while-revalidate=86400',
       'X-Content-Type-Options': 'nosniff',
     },
   });
@@ -235,7 +237,8 @@ function renderDetailPage({
   const tags = tagList(link.tags).filter((tag) => tag !== categoryName);
   const body = renderMarkdown(link.detail);
   const canonical = `${origin}/sites/${link.id}.html`;
-  const titleSuffix = description.length > 70 ? `${description.slice(0, 70)}…` : description;
+  // 标题优先用一句话简介（短、稳定）；没有简介时才退回正文首段的截断版本
+  const titleSuffix = ((link.description || '').trim() || description).slice(0, 70);
 
   const breadcrumb = `<nav class="detail-crumb" aria-label="面包屑">
       <a href="/">首页</a><span aria-hidden="true">/</span>
