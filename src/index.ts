@@ -4,11 +4,43 @@ import { handlePublic } from './routes/public';
 import { handleAuth } from './routes/auth';
 import { handleAdmin } from './routes/admin';
 
+const REQUIRED_TABLES = [
+  'admins',
+  'sessions',
+  'categories',
+  'links',
+  'settings',
+  'login_attempts',
+] as const;
+
 async function handleApi(request: Request, env: Env, path: string): Promise<Response> {
   if (request.method === 'OPTIONS') return noContent();
 
   if (path === '/api/health' && request.method === 'GET') {
-    return json({ ok: true, service: 'prism-nav-hub', time: new Date().toISOString() });
+    // 就绪检查：暴露必需表是否建齐，便于部署后立刻发现迁移遗漏
+    const tables: Record<string, boolean> = {};
+    let database = 'ok';
+    try {
+      const result = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all<{
+        name: string;
+      }>();
+      const names = new Set((result.results ?? []).map((row) => row.name));
+      for (const table of REQUIRED_TABLES) tables[table] = names.has(table);
+    } catch (error) {
+      database = 'unreachable';
+      console.error('[prism-nav] health 数据库检查失败：', error);
+    }
+    const ready = database === 'ok' && REQUIRED_TABLES.every((table) => tables[table]);
+    return json(
+      {
+        ok: ready,
+        service: 'prism-nav-hub',
+        time: new Date().toISOString(),
+        database,
+        tables,
+      },
+      ready ? 200 : 503,
+    );
   }
   if (path.startsWith('/api/public/')) return handlePublic(request, env, path);
   if (path.startsWith('/api/auth/')) return handleAuth(request, env, path);
