@@ -50,7 +50,11 @@ export async function handleAuth(request: Request, env: Env, path: string): Prom
     const username = requireString(body.username, '用户名', 32, 3).toLowerCase();
     const password = requireString(body.password, '密码', 128, 1);
     const ip = requestIp(request);
-    await ensureBootstrapAdmin(env);
+    try {
+      await ensureBootstrapAdmin(env);
+    } catch (error) {
+      console.warn('[prism-nav] 引导管理员检查失败（不影响登录）：', error);
+    }
     await assertLoginAllowed(env, ip);
 
     const admin = await env.DB.prepare('SELECT * FROM admins WHERE lower(username) = ?')

@@ -33,11 +33,18 @@ export function requireRoles(admin: SessionAdmin, ...roles: Role[]): void {
 }
 
 export async function assertLoginAllowed(env: Env, ip: string): Promise<void> {
-  const row = await env.DB.prepare(
-    'SELECT COUNT(*) AS n FROM login_attempts WHERE ip = ? AND success = 0 AND created_at > ?',
-  )
-    .bind(ip, Date.now() - LOGIN_WINDOW_MS)
-    .first<{ n: number }>();
+  // 限流是附加防护：若 login_attempts 表缺失或查询异常，降级为放行而不是让登录整体 500
+  let row: { n: number } | null = null;
+  try {
+    row = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM login_attempts WHERE ip = ? AND success = 0 AND created_at > ?',
+    )
+      .bind(ip, Date.now() - LOGIN_WINDOW_MS)
+      .first<{ n: number }>();
+  } catch (error) {
+    console.warn('[prism-nav] 登录限流不可用（请检查 login_attempts 表）：', error);
+    return;
+  }
   if (Number(row?.n ?? 0) >= LOGIN_LIMIT) {
     fail(429, '登录尝试次数过多，请 15 分钟后再试', 'rate_limited');
   }
@@ -49,17 +56,21 @@ export async function recordLoginAttempt(
   username: string,
   success: boolean,
 ): Promise<void> {
-  if (success) {
-    await env.DB.prepare('DELETE FROM login_attempts WHERE ip = ?').bind(ip).run();
-    return;
+  try {
+    if (success) {
+      await env.DB.prepare('DELETE FROM login_attempts WHERE ip = ?').bind(ip).run();
+      return;
+    }
+    const now = Date.now();
+    await env.DB.batch([
+      env.DB.prepare(
+        'INSERT INTO login_attempts (ip, username, success, created_at) VALUES (?, ?, 0, ?)',
+      ).bind(ip, username, now),
+      env.DB.prepare('DELETE FROM login_attempts WHERE created_at < ?').bind(now - 24 * 60 * 60 * 1000),
+    ]);
+  } catch (error) {
+    console.warn('[prism-nav] 登录记录写入失败（不影响本次登录）：', error);
   }
-  const now = Date.now();
-  await env.DB.batch([
-    env.DB.prepare(
-      'INSERT INTO login_attempts (ip, username, success, created_at) VALUES (?, ?, 0, ?)',
-    ).bind(ip, username, now),
-    env.DB.prepare('DELETE FROM login_attempts WHERE created_at < ?').bind(now - 24 * 60 * 60 * 1000),
-  ]);
 }
 
 export async function createSession(env: Env, adminId: number): Promise<string> {
