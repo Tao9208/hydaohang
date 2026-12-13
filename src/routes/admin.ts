@@ -3,6 +3,7 @@ import { rows } from '../types';
 import { requireAdmin, requireRoles } from '../lib/auth';
 import { assertStrongPassword, hashPassword, resolveIterations } from '../lib/crypto';
 import { purgeBootstrapCache } from './public';
+import { purgeSiteCache } from './site';
 import {
   cleanTags,
   fail,
@@ -27,7 +28,11 @@ export async function handleAdmin(request: Request, env: Env, path: string): Pro
   const parts = path.split('/').filter(Boolean); // ['api','admin',<resource>,<id>,<action>]
   const response = await dispatchAdmin(request, env, admin, parts);
   // 任何成功的写操作都清一次公开数据缓存，改完即时生效
-  if (request.method !== 'GET' && response.ok) await purgeBootstrapCache();
+  if (request.method !== 'GET' && response.ok) {
+    await purgeBootstrapCache();
+    // 条目的详情页是服务端渲染缓存，改动后要一起失效
+    if (parts[2] === 'links') await purgeSiteCache(Number(parts[3]));
+  }
   return response;
 }
 
@@ -197,6 +202,13 @@ async function assertCategoryExists(env: Env, id: number): Promise<void> {
   if (!row) fail(400, '分类不存在', 'invalid_category');
 }
 
+/** 封面图：允许留空，填写时必须是 http/https 的图片地址 */
+function optionalCover(value: unknown, fallback = ''): string {
+  const raw = optionalString(value, '封面图', 500, fallback);
+  if (!raw) return '';
+  return validateHttpUrl(raw);
+}
+
 async function handleLinks(
   request: Request,
   env: Env,
@@ -235,8 +247,8 @@ async function handleLinks(
       .bind(categoryId)
       .first<{ n: number }>();
     const result = await env.DB.prepare(
-      `INSERT INTO links (category_id, title, url, description, icon, color, tags, sort_order, visible)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO links (category_id, title, url, description, icon, color, tags, cover, highlights, detail, sort_order, visible)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         categoryId,
@@ -246,6 +258,9 @@ async function handleLinks(
         optionalString(body.icon, '图标', 8, '◈') || '◈',
         validateColor(body.color, '#3472a1'),
         cleanTags(body.tags),
+        optionalCover(body.cover),
+        optionalString(body.highlights, '核心亮点', 1000),
+        optionalString(body.detail, '详情正文', 20000),
         optionalInt(body.sort_order, '排序', Number(maxRow?.n ?? 0) + 10),
         requireBool(body.visible, '是否显示', true) ? 1 : 0,
       )
@@ -265,7 +280,8 @@ async function handleLinks(
       await env.DB.prepare(
         `UPDATE links
             SET category_id = ?, title = ?, url = ?, description = ?, icon = ?, color = ?,
-                tags = ?, sort_order = ?, visible = ?, updated_at = datetime('now')
+                tags = ?, cover = ?, highlights = ?, detail = ?, sort_order = ?, visible = ?,
+                updated_at = datetime('now')
           WHERE id = ?`,
       )
         .bind(
@@ -280,6 +296,11 @@ async function handleLinks(
           body.icon === undefined ? current.icon : optionalString(body.icon, '图标', 8) || '◈',
           validateColor(body.color, current.color),
           body.tags === undefined ? current.tags : cleanTags(body.tags),
+          body.cover === undefined ? current.cover : optionalCover(body.cover),
+          body.highlights === undefined
+            ? current.highlights
+            : optionalString(body.highlights, '核心亮点', 1000),
+          body.detail === undefined ? current.detail : optionalString(body.detail, '详情正文', 20000),
           optionalInt(body.sort_order, '排序', current.sort_order),
           requireBool(body.visible, '是否显示', current.visible === 1) ? 1 : 0,
           id,

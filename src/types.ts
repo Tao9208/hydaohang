@@ -57,9 +57,13 @@ export interface LinkRow {
   sort_order: number;
   visible: number;
   clicks: number;
+  cover: string;
+  highlights: string;
+  detail: string;
   created_at: string;
   updated_at: string;
   category_name?: string;
+  category_slug?: string;
 }
 
 export interface FriendLinkRow {

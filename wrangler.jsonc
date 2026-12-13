@@ -9,8 +9,8 @@
     "directory": "./public",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    // 仅 API 与 MCP 走 Worker，页面与普通静态资源不消耗 Worker 调用
-    "run_worker_first": ["/api/*", "/mcp"]
+    // 仅 API、MCP 与站点详情页走 Worker，普通静态资源不消耗 Worker 调用
+    "run_worker_first": ["/api/*", "/mcp", "/sites/*"]
   },
 
   // D1 关系型存储：管理员、会话、分类、导航条目、站点设置

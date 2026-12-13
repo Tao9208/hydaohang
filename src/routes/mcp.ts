@@ -13,6 +13,7 @@ import {
   validateHttpUrl,
 } from '../lib/http';
 import { sha256Hex } from '../lib/crypto';
+import { purgeSiteCache } from './site';
 
 /**
  * 内置 MCP 服务（Model Context Protocol，Streamable HTTP / 无状态）
@@ -86,7 +87,17 @@ function linkSummary(link: LinkRow) {
     sort_order: link.sort_order,
     visible: link.visible === 1,
     clicks: link.clicks,
+    cover: link.cover || '',
+    detail_url: `/sites/${link.id}.html`,
+    has_detail: Boolean(link.detail && link.detail.trim()),
+    detail_length: (link.detail || '').length,
   };
+}
+
+/** 可选封面：空字符串表示清空，其他值必须是 http/https */
+function optionalCoverArg(value: unknown): string {
+  const raw = optionalString(value, 'cover', 500);
+  return raw ? validateHttpUrl(raw) : '';
 }
 
 /* ------------------------------ 工具定义 ------------------------------ */
@@ -314,7 +325,8 @@ const TOOLS: ToolDefinition[] = [
   {
     name: 'nav_create_link',
     title: '新增条目',
-    description: '新增一条导航条目。title 与 url 必填；category_id 省略时放入排序最前的分类。',
+    description:
+      '新增一条导航条目。title 与 url 必填；category_id 省略时放入排序最前的分类。可用 detail 写入详情正文（Markdown），详情页地址为 /sites/{id}.html。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -325,6 +337,9 @@ const TOOLS: ToolDefinition[] = [
         icon: { type: 'string', description: '单个符号图标' },
         color: { type: 'string', description: '#RRGGBB 颜色' },
         tags: { type: 'string', description: '标签，逗号或空格分隔，最多 10 个' },
+        cover: { type: 'string', description: '封面图地址（http/https），可留空' },
+        highlights: { type: 'string', description: '核心亮点，每行一条，最多 1000 字' },
+        detail: { type: 'string', description: '详情页正文，Markdown 格式（## 小标题 / - 列表 / > 引用 / 表格）' },
         visible: { type: 'boolean', description: '是否显示，默认 true' },
       },
       required: ['title', 'url'],
@@ -342,8 +357,8 @@ const TOOLS: ToolDefinition[] = [
         .bind(categoryId)
         .first<{ n: number }>();
       const result = await env.DB.prepare(
-        `INSERT INTO links (category_id, title, url, description, icon, color, tags, sort_order, visible)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO links (category_id, title, url, description, icon, color, tags, cover, highlights, detail, sort_order, visible)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
         .bind(
           categoryId,
@@ -353,23 +368,29 @@ const TOOLS: ToolDefinition[] = [
           optionalString(args.icon, 'icon', 8, '◈') || '◈',
           validateColor(args.color, '#3472a1'),
           cleanTags(args.tags),
+          optionalCoverArg(args.cover),
+          optionalString(args.highlights, 'highlights', 1000),
+          optionalString(args.detail, 'detail', 20000),
           optionalInt(args.sort_order, 'sort_order', Number(maxRow?.n ?? 0) + 10),
           requireBool(args.visible, 'visible', true) ? 1 : 0,
         )
         .run();
+      const id = Number(result.meta?.last_row_id ?? 0);
       return {
         ok: true,
-        id: Number(result.meta?.last_row_id ?? 0),
+        id,
         category_id: categoryId,
         title: requireString(args.title, 'title', 80),
         url: validateHttpUrl(requireString(args.url, 'url', 2000, 4)),
+        detail_url: `/sites/${id}.html`,
       };
     },
   },
   {
     name: 'nav_update_link',
     title: '修改条目',
-    description: '按 ID 修改条目的名称、网址、分类、说明、图标、颜色、标签、排序或显示状态。',
+    description:
+      '按 ID 修改条目的名称、网址、分类、说明、图标、颜色、标签、封面、亮点、详情正文、排序或显示状态。只传需要修改的字段。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -381,6 +402,9 @@ const TOOLS: ToolDefinition[] = [
         icon: { type: 'string' },
         color: { type: 'string' },
         tags: { type: 'string' },
+        cover: { type: 'string', description: '封面图地址，传空字符串表示清空' },
+        highlights: { type: 'string', description: '核心亮点，每行一条' },
+        detail: { type: 'string', description: '详情页正文（Markdown），最长 20000 字' },
         sort_order: { type: 'number' },
         visible: { type: 'boolean' },
       },
@@ -401,7 +425,8 @@ const TOOLS: ToolDefinition[] = [
       await env.DB.prepare(
         `UPDATE links
             SET category_id = ?, title = ?, url = ?, description = ?, icon = ?, color = ?,
-                tags = ?, sort_order = ?, visible = ?, updated_at = datetime('now')
+                tags = ?, cover = ?, highlights = ?, detail = ?, sort_order = ?, visible = ?,
+                updated_at = datetime('now')
           WHERE id = ?`,
       )
         .bind(
@@ -416,12 +441,47 @@ const TOOLS: ToolDefinition[] = [
           args.icon === undefined ? current.icon : optionalString(args.icon, 'icon', 8) || '◈',
           args.color === undefined ? current.color : validateColor(args.color, current.color),
           args.tags === undefined ? current.tags : cleanTags(args.tags),
+          args.cover === undefined ? current.cover : optionalCoverArg(args.cover),
+          args.highlights === undefined
+            ? current.highlights
+            : optionalString(args.highlights, 'highlights', 1000),
+          args.detail === undefined ? current.detail : optionalString(args.detail, 'detail', 20000),
           optionalInt(args.sort_order, 'sort_order', current.sort_order),
           requireBool(args.visible, 'visible', current.visible === 1) ? 1 : 0,
           id,
         )
         .run();
-      return { ok: true, id };
+      await purgeSiteCache(id);
+      return { ok: true, id, detail_url: `/sites/${id}.html` };
+    },
+  },
+  {
+    name: 'nav_get_link',
+    title: '读取条目详情',
+    description:
+      '按 ID 读取一条条目的完整内容，包含详情正文（Markdown）、核心亮点与封面，用于改写或补全详情页。',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'number', description: '条目 ID' } },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    handler: async (args, env) => {
+      const id = requireInt(args.id, 'id', 1);
+      const link = await env.DB.prepare(
+        `SELECT l.*, c.name AS category_name
+           FROM links l LEFT JOIN categories c ON c.id = l.category_id
+          WHERE l.id = ?`,
+      )
+        .bind(id)
+        .first<LinkRow>();
+      if (!link) throw new HttpError(404, `条目 ${id} 不存在`, 'not_found');
+      return {
+        ...linkSummary(link),
+        cover: link.cover || '',
+        highlights: link.highlights || '',
+        detail: link.detail || '',
+      };
     },
   },
   {
@@ -440,6 +500,7 @@ const TOOLS: ToolDefinition[] = [
       if (Number(result.meta?.changes ?? 0) === 0) {
         throw new HttpError(404, `条目 ${id} 不存在`, 'not_found');
       }
+      await purgeSiteCache(id);
       return { ok: true, id };
     },
   },
@@ -467,6 +528,7 @@ const TOOLS: ToolDefinition[] = [
       if (Number(result.meta?.changes ?? 0) === 0) {
         throw new HttpError(404, `条目 ${id} 不存在`, 'not_found');
       }
+      await purgeSiteCache(id);
       return { ok: true, id, visible: visible === 1 };
     },
   },

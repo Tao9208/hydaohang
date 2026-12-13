@@ -1,13 +1,14 @@
 # 混元导航 · AI 工具目录
 
-面向 **Cloudflare Workers** 的全栈导航站：前台为 AI 工具目录（分类侧栏 + 分组卡片 + 搜索 + 友情链接页脚），后台覆盖条目/分类/友链/账号/站点设置，并内置 MCP 供 AI 维护内容。前端原生 HTML/CSS/ES Module（零构建），后端单个 TypeScript Worker + D1(SQLite)，静态资源由 Workers Static Assets 边缘分发。
+面向 **Cloudflare Workers** 的全栈导航站：前台为 AI 工具目录（分类侧栏 + 分组卡片 + 搜索 + 详情页 + 友情链接页脚），后台覆盖条目/分类/友链/账号/站点设置，并内置 MCP 供 AI 维护内容。前端原生 HTML/CSS/ES Module（零构建），后端单个 TypeScript Worker + D1(SQLite)，静态资源由 Workers Static Assets 边缘分发。
 
-站内已预置 **456 个站点 / 18 个分类**（数据来源 [ai-bot.cn](https://ai-bot.cn/) 首页目录，随迁移 `0004` 一次写入）。
+站内已预置 **456 个站点 / 18 个分类**（数据来源 [ai-bot.cn](https://ai-bot.cn/) 首页目录，随迁移 `0004` 一次写入）。每个站点都可拥有一个服务端渲染的详情页：`/sites/{id}.html`（简介、亮点、Markdown 正文、同类推荐，带 SEO meta 与分享卡片）。
 
 ## 1. 架构与数据流
 
 ```
 浏览器 ── / , /admin ──────────> Workers Static Assets（public/index.html，SPA 回退）
+       └─ /sites/{id}.html ───> Worker 服务端渲染详情页（边缘缓存 5 分钟，可被搜索收录）
        └─ /api/* ──────────────> Worker（src/index.ts 路由）
                                    ├─ /api/public/*  目录数据（边缘缓存）、点击合并上报
                                    ├─ /api/auth/*    登录、登出、会话、改密
@@ -15,10 +16,10 @@
                                           │
                                           ▼
                                    D1: prism-nav-db
-                        admins / sessions / categories / links / settings / login_attempts
+                        admins / sessions / categories / links / settings / login_attempts / friend_links
 ```
 
-- `wrangler.jsonc` 中 `assets.run_worker_first: ["/api/*"]`：只有 API 触发 Worker 计费调用，页面与静态资源直接走边缘 CDN。
+- `wrangler.jsonc` 中 `assets.run_worker_first: ["/api/*", "/mcp", "/sites/*"]`：只有 API、MCP 与详情页触发 Worker 计费调用，其余页面与静态资源直接走边缘 CDN。
 - `assets.not_found_handling: "single-page-application"`：`/admin` 等前端路由自动回退到 `index.html`。
 - 会话：随机 32 字节 token 仅以 **SHA-256 摘要** 入库，cookie `HttpOnly + SameSite=Lax + Secure(HTTPS)`，7 天有效。
 - 密码：Web Crypto PBKDF2-SHA256，**100,000 次迭代**（Workers 平台上限，超过会直接抛错），每账号独立 16 字节盐，恒定时间比较。
@@ -40,19 +41,22 @@ cf-nav-hub/
 │   ├── 0001_init.sql               # D1 表结构与索引（首次部署必执行）
 │   ├── 0002_repair_login_attempts.sql
 │   ├── 0003_fix_pbkdf2_iterations.sql
-│   └── 0004_nav_directory.sql      # 目录数据：18 分类 / 456 站点 + friend_links 表
+│   ├── 0004_nav_directory.sql      # 目录数据：18 分类 / 456 站点 + friend_links 表
+│   └── 0005_site_detail.sql        # 详情页字段（cover/highlights/detail）+ 示例详情
 ├── seed/
 │   └── seed.sql                    # 仅默认管理员（目录数据由迁移写入）
 ├── src/
-│   ├── index.ts                    # 请求入口：API 路由 / 静态资源回退
+│   ├── index.ts                    # 请求入口：API / 详情页 / 静态资源回退
 │   ├── types.ts                    # Env 与数据行类型
 │   ├── lib/
 │   │   ├── http.ts                 # JSON 响应、校验、错误、cookie
 │   │   ├── crypto.ts               # PBKDF2 / SHA-256 / token（迭代次数可由变量调整）
+│   │   ├── markdown.ts             # 极简 Markdown → HTML（先转义后拼标签）
 │   │   ├── bootstrap.ts            # 首次部署用环境变量自动创建 owner
 │   │   └── auth.ts                 # 会话、角色、登录限流
 │   └── routes/
 │       ├── public.ts               # 目录数据（Cache API）+ 批量点击
+│       ├── site.ts                 # 站点详情页 SSR + 边缘缓存（/sites/{id}.html）
 │       ├── auth.ts                 # 登录/登出/会话/修改密码
 │       ├── admin.ts                # 概览/条目/分类/友链/账号/设置 CRUD
 │       └── mcp.ts                  # 内置 MCP 服务（供 AI 客户端维护站点）
@@ -70,7 +74,7 @@ cf-nav-hub/
 | `admins` | id, username(unique), display_name, password_hash, role, status | 管理员账号；角色 owner/admin/editor |
 | `sessions` | admin_id, token_hash(unique), expires_at | 只存 token 摘要，登出即删除 |
 | `categories` | name, slug(unique), icon, color, sort_order, visible | 分类与展示顺序 |
-| `links` | category_id, title, url, description, icon, color, tags, sort_order, visible, clicks | 导航条目；外键级联删除 |
+| `links` | category_id, title, url, description, icon, color, tags, cover, highlights, detail, sort_order, visible, clicks | 导航条目；`detail` 为详情页 Markdown 正文；外键级联删除 |
 | `settings` | key, value | 站点名称/副标题/描述/公告 |
 | `login_attempts` | ip, username, success, created_at | 登录限流与清理 |
 | `friend_links` | name, url(unique), description, logo, sort_order, visible | 友情链接，前台页脚展示 |
@@ -81,6 +85,8 @@ cf-nav-hub/
 
 | 方法 | 路径 | 权限 | 用途 |
 |---|---|---|---|
+| GET | `/` | 公开 | 目录首页（SPA，静态资源，不消耗 Worker） |
+| GET | `/sites/:id` 或 `/sites/:id.html` | 公开 | 站点详情页（SSR，边缘缓存 5 分钟，`?fresh=1` 跳过缓存） |
 | GET | `/api/health` | 公开 | 健康检查 |
 | GET | `/api/public/bootstrap` | 公开 | 站点设置 + 可见分类/条目 + 友情链接（边缘缓存 5 分钟，`?fresh=1` 跳过缓存） |
 | POST | `/api/public/clicks` | 公开 | `{ids:[1,2,3]}` 批量点击上报（一次会话一条请求） |
@@ -105,7 +111,7 @@ cf-nav-hub/
 | PATCH | `/api/admin/friend-links/:id/toggle` | owner/admin | 显示切换 |
 | PATCH | `/api/admin/friend-links/reorder` | owner/admin | `{ids}` 批量排序 |
 | GET/PUT | `/api/admin/settings` | owner/admin | 站点设置 |
-| POST | `/mcp` | Bearer 令牌 | MCP 服务（JSON-RPC，14 个工具） |
+| POST | `/mcp` | Bearer 令牌 | MCP 服务（JSON-RPC，15 个工具） |
 
 所有写接口均使用 D1 预编译语句绑定参数；URL 仅允许 http/https；前端输出统一转义。
 
@@ -120,9 +126,10 @@ Cloudflare 免费额度是 **Worker 10 万请求/天、D1 500 万行读取/天**
 | 点击统计改为会话级合并上报 | 从「每次点击 1 次 Worker 调用」降到「一次会话 1–2 次」 |
 | 分类筛选用前端过滤 | 切分类、搜索都不发请求 |
 
-- 页面与静态资源走 Static Assets，**不消耗 Worker 调用**；只有 `/api/*` 与 `/mcp` 计费。
+- 页面与静态资源走 Static Assets，**不消耗 Worker 调用**；只有 `/api/*`、`/mcp` 与 `/sites/*` 计费。
+- 详情页渲染结果写入 `Cache API`（key 带模板版本号，缓存 5 分钟），重复访问不读 D1；后台改条目后自动失效对应页面。
 - 后台任何写操作成功后自动 `caches.default.delete()`，改完立即生效，不用等 5 分钟。
-- 需要绕过缓存调试数据时可访问 `/api/public/bootstrap?fresh=1`。
+- 需要绕过缓存调试数据时可访问 `/api/public/bootstrap?fresh=1` 或 `/sites/1001.html?fresh=1`。
 
 ## 6. 本地运行
 
@@ -201,16 +208,18 @@ Worker 内置了一个 MCP（Model Context Protocol）端点 `POST /mcp`，装�
 }
 ```
 
-**可用工具（14 个）**
+**可用工具（15 个）**
 
 | 工具 | 用途 |
 |---|---|
 | `nav_overview` | 分类/条目/管理员数量与点击 Top5 |
 | `nav_list_categories` / `nav_create_category` / `nav_update_category` / `nav_delete_category` | 分类维护（删除会级联删条目） |
-| `nav_list_links` / `nav_create_link` / `nav_update_link` / `nav_delete_link` | 条目维护，列表支持分类过滤与关键字搜索 |
+| `nav_list_links` / `nav_get_link` / `nav_create_link` / `nav_update_link` / `nav_delete_link` | 条目维护；`nav_get_link` 返回详情正文与亮点，列表支持分类过滤与关键字搜索 |
 | `nav_set_link_visible` / `nav_reorder_links` | 显隐切换、批量排序 |
 | `nav_get_settings` / `nav_update_settings` | 站点名称/副标题/描述/公告 |
 | `nav_list_admins` | 管理员只读列表（不含密码） |
+
+`nav_create_link` 与 `nav_update_link` 支持 `cover`（封面图）、`highlights`（每行一条亮点）、`detail`（Markdown 正文），写入后详情页 `/sites/{id}.html` 立即更新，可让 AI 批量补全站点介绍。
 
 **说明**
 
@@ -218,9 +227,48 @@ Worker 内置了一个 MCP（Model Context Protocol）端点 `POST /mcp`，装�
 - 鉴权只认 `Authorization: Bearer <MCP_TOKEN>`，与后台 Cookie 会话完全隔离；令牌泄露时换一个 Secret 即可失效。
 - MCP 不提供创建/删除管理员的能力，避免 AI 误操作导致提权。
 
+### 8.6 站点详情页（内容怎么填）
+
+每个条目都有独立详情页：`/sites/1001.html`（`/sites/1001` 等价），由 Worker 服务端渲染，带 `title`、`meta description`、`canonical`、OG 卡片与 JSON-LD，方便被搜索收录和分享。
+
+前台卡片的交互拆成两个意图：**点卡片主体 → 进详情页**，**点右侧 ↗ → 直接打开官网**（并计入点击统计）。
+
+详情页三个字段在后台「导航条目 → 编辑」里维护，也可以让 MCP 写入：
+
+| 字段 | 说明 | 上限 |
+|---|---|---|
+| `highlights` | 核心亮点，每行一条，渲染为头部的要点网格 | 1000 字 / 12 条 |
+| `detail` | 详情正文，Markdown | 20000 字 |
+| `cover` | 封面图地址（http/https），留空则不显示大图 | 500 字 |
+
+正文支持的 Markdown：`## 小标题`、`- 无序列表`、`1. 有序列表`、`> 引用`、`| 表格 |`、`**加粗**`、`[链接](url)`、`![图片](url)`、``` ```代码块``` ```、`---` 分隔线。渲染器先做 HTML 转义再拼接受控标签，正文里写 `<script>` 只会当文字显示。
+
+**写作模板**（推荐，与主流导航站的详情页结构一致）：
+
+```markdown
+## 这是什么
+一段 2-3 句的介绍，说清产品定位与背靠团队。
+
+## 主要功能
+- **功能名**：一句话说清能做什么
+- **功能名**：一句话说清能做什么
+
+## 适合谁用
+- 目标人群与典型场景
+
+## 使用建议
+> 一句最值得提醒的话，例如免费额度、上手门槛。
+
+1. 第一步
+2. 第二步
+```
+
+没填正文的站点也会正常打开：显示简介、分类、访问次数与同类推荐，并提示「详情整理中」。这类页面适合先用 MCP 批量补全，再逐步精修。
+
 ## 8. 设计与交互说明
 
-- **前台主体**：参照 AI 工具目录的成熟信息结构——顶部固定搜索栏、左侧分类侧栏（移动端转为横向滚动胶囊）、右侧按分类分组的卡片网格。卡片由「首字母色块 + 名称 + 一行描述」构成，长文自动两行截断，悬停抬升 2px 并给主色描边。
+- **前台主体**：参照 AI 工具目录的成熟信息结构——顶部固定搜索栏、左侧分类侧栏（移动端转为横向滚动胶囊）、右侧按分类分组的卡片网格。卡片由「首字母色块 + 名称 + 一行描述」构成，长文自动两行截断，悬停抬升 2px 并给主色描边。卡片主体进站内详情页，右侧 ↗ 直连官网。
+- **详情页**：面包屑 + 站点头部（色块、标题、简介、分类/标签、访问按钮）+ 亮点网格 + 正文卡片 + 右侧「同类推荐 / 站点信息」，断点 860px 收为单列，侧栏转为横向卡片。
 - **配色**：Cindy萬「北斋浮世绘蓝」。浅底 `#f6f7f9` / 卡片 `#ffffff` / 主色 `#09568a` / 强调 `#3472a1`；深色模式主色反转为 `#7ebde7`。卡片色块按名称哈希取色，同站恒定，不额外请求图片。
 - **Apple 流体交互**：弹层 `damping 0.8 / response 0.3s`，普通 UI 临界阻尼 `1.0 / 0.4s`，由 `springFrames()` 生成 WAAPI 关键帧、可被新交互中断；按钮按下 `scale(0.96)`；行拖拽带 0.5 阻尼橡胶边界。
 - **性能取向**：图标用 CSS 渐变字母块而非外链 favicon，456 张卡片不产生任何图片请求；搜索输入 130ms 防抖，避免逐字重排整页。

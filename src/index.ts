@@ -5,6 +5,7 @@ import { handlePublic } from './routes/public';
 import { handleAuth } from './routes/auth';
 import { handleAdmin } from './routes/admin';
 import { handleMcp } from './routes/mcp';
+import { handleSite } from './routes/site';
 
 const REQUIRED_TABLES = [
   'admins',
@@ -103,6 +104,10 @@ export default {
           return json({ error: '跨站请求被拒绝', code: 'bad_origin' }, 403);
         }
         return await handleApi(request, env, url.pathname);
+      }
+      // 站点详情页：服务端渲染 + 边缘缓存（/sites/1001 与 /sites/1001.html 等价）
+      if (url.pathname === '/sites' || url.pathname.startsWith('/sites/')) {
+        return await handleSite(request, env, url.pathname);
       }
       return await env.ASSETS.fetch(request);
     } catch (error) {

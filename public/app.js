@@ -197,6 +197,18 @@ async function refreshBootstrap() {
   document.title = state.site.site_subtitle ? `${title} · ${state.site.site_subtitle}` : title;
 }
 
+/* 详情页返回目录时会带 ?cat=分类标识 / ?q=关键词，这里还原到列表状态 */
+function applyUrlFilters() {
+  const params = new URLSearchParams(location.search);
+  const cat = params.get('cat');
+  const query = params.get('q');
+  if (cat) {
+    const matched = state.categories.find((category) => category.slug === cat);
+    if (matched) state.activeCategory = String(matched.id);
+  }
+  if (query) state.search = query;
+}
+
 async function init() {
   initTheme();
   try {
@@ -217,6 +229,7 @@ async function route() {
     await renderAdminGate();
   } else {
     await refreshBootstrap();
+    applyUrlFilters();
     renderPublic();
   }
 }
@@ -252,16 +265,24 @@ function filterLinks(links) {
     [link.title, link.description, link.url].join(' ').toLowerCase().includes(query));
 }
 
+function detailHref(link) {
+  return `/sites/${link.id}.html`;
+}
+
+/* 卡片主体进详情页（站内内容），右侧 ↗ 直达外部站点，两种意图分开 */
 function dirCard(link) {
-  return `<a class="dir-card" href="${esc(link.url)}" target="_blank" rel="noopener noreferrer"
-     data-action="track-click" data-id="${link.id}" style="--item-color:${tintOf(link.title)}" title="${esc(link.title)}">
-    <div class="dir-card__avatar" aria-hidden="true">${esc(avatarOf(link.title))}</div>
-    <div class="dir-card__body">
-      <div class="dir-card__title">${esc(link.title)}</div>
-      <div class="dir-card__desc">${esc(link.description || '打开站点')}</div>
-    </div>
-    <div class="dir-card__go" aria-hidden="true">↗</div>
-  </a>`;
+  return `<div class="dir-card" style="--item-color:${tintOf(link.title)}">
+    <a class="dir-card__main" href="${detailHref(link)}" title="${esc(link.title)} · 查看详情">
+      <span class="dir-card__avatar" aria-hidden="true">${esc(avatarOf(link.title))}</span>
+      <span class="dir-card__body">
+        <span class="dir-card__title">${esc(link.title)}</span>
+        <span class="dir-card__desc">${esc(link.description || '查看详情')}</span>
+      </span>
+    </a>
+    <a class="dir-card__go" href="${esc(link.url)}" target="_blank" rel="noopener noreferrer"
+       data-action="track-click" data-id="${link.id}"
+       title="直接访问 ${esc(link.title)}" aria-label="直接访问 ${esc(link.title)}">↗</a>
+  </div>`;
 }
 
 function dirGrid(links) {
@@ -496,11 +517,12 @@ function renderLinks() {
         <span class="row__handle" data-handle title="拖动排序" aria-label="拖动排序">⠿</span>
         <span class="row__icon">${esc(link.icon || '◈')}</span>
         <div class="row__body">
-          <div class="row__title">${esc(link.title)}</div>
+          <div class="row__title">${esc(link.title)}${link.detail ? ` <span class="badge badge--soft">有详情</span>` : ''}</div>
           <div class="row__meta">${esc(link.category_name || '未分类')} · <span class="row__url">${esc(link.url)}</span></div>
         </div>
         <button class="switch" data-action="toggle-link" data-id="${link.id}" role="switch" aria-checked="${link.visible ? 'true' : 'false'}" title="显示 / 隐藏"><i></i></button>
         <div class="row__actions">
+          <a class="icon-btn" href="/sites/${link.id}.html" target="_blank" rel="noopener" title="查看详情页" aria-label="查看详情页">↗</a>
           <button class="icon-btn" data-action="edit-link" data-id="${link.id}" title="编辑" aria-label="编辑">✎</button>
           <button class="icon-btn is-danger" data-action="delete-link" data-id="${link.id}" title="删除" aria-label="删除">⌫</button>
         </div>
@@ -608,11 +630,11 @@ function renderSettings() {
 
 let activeSheet = null;
 
-function buildSheet({ title, description = '', content, submitText = '保存', danger = false, onSubmit, showForm = true }) {
+function buildSheet({ title, description = '', content, submitText = '保存', danger = false, onSubmit, showForm = true, size = 'default' }) {
   closeSheet(true);
   const backdrop = document.createElement('div');
   backdrop.className = 'sheet-backdrop';
-  backdrop.innerHTML = `<${showForm ? 'form' : 'div'} class="sheet" ${showForm ? 'data-sheet-form' : ''}>
+  backdrop.innerHTML = `<${showForm ? 'form' : 'div'} class="sheet${size === 'wide' ? ' sheet--wide' : ''}" ${showForm ? 'data-sheet-form' : ''}>
     <div class="sheet__head">
       <div><div class="sheet__title">${esc(title)}</div>${description ? `<div class="sheet__desc">${esc(description)}</div>` : ''}</div>
       <button type="button" class="icon-btn" data-sheet-close aria-label="关闭">✕</button>
@@ -700,12 +722,20 @@ async function openLinkForm(link) {
       <div class="field"><label for="f-color">主题色</label><input id="f-color" name="color" type="color" value="${esc(link?.color || '#3472a1')}" /></div>
     </div>
     ${input('tags', '标签', link?.tags || '', { required: false, hint: '用逗号分隔，最多 10 个' })}
+
+    <div class="form-divider">详情页</div>
+    ${link ? `<p class="hint" style="margin-bottom:12px"><a href="/sites/${link.id}.html" target="_blank" rel="noopener">打开详情页预览 ↗</a></p>` : `<p class="hint" style="margin-bottom:12px">保存后即可访问 /sites/{id}.html 详情页，内容越完整越容易被搜索到。</p>`}
+    ${input('cover', '封面图地址', link?.cover || '', { type: 'url', required: false, maxlength: 500, hint: '可留空；填写后会作为详情页大图与分享封面' })}
+    <div class="field"><label for="f-highlights">核心亮点</label><textarea id="f-highlights" name="highlights" rows="4" maxlength="1000" placeholder="每行一条，例如：&#10;零代码数据分析&#10;可编辑 AI PPT">${esc(link?.highlights || '')}</textarea><span class="hint">每行一条，最多 12 条，展示在详情页头部</span></div>
+    <div class="field"><label for="f-detail">详情正文（Markdown）</label><textarea id="f-detail" name="detail" rows="12" maxlength="20000" placeholder="## 这是什么&#10;一段介绍…&#10;&#10;## 主要功能&#10;- 功能一&#10;- 功能二&#10;&#10;> 一句提示或使用建议">${esc(link?.detail || '')}</textarea><span class="hint">支持 <code>## 小标题</code>、<code>- 列表</code>、<code>1. 有序列表</code>、<code>&gt; 引用</code>、<code>| 表格 |</code>、<code>**加粗**</code>、<code>[链接](url)</code></span></div>
+
     ${checkboxField('visible', '立即显示', link ? link.visible === 1 : true)}`;
 
   buildSheet({
     title: link ? '编辑导航条目' : '新增导航条目',
-    description: link ? '修改后会同步到前台展示。' : '添加一个常用站点入口。',
+    description: link ? '修改后会同步到前台与详情页。' : '添加一个常用站点入口。',
     content: body,
+    size: 'wide',
     onSubmit: async (values) => {
       const payload = {
         title: values.title,
@@ -715,6 +745,9 @@ async function openLinkForm(link) {
         icon: values.icon || '◈',
         color: values.color,
         tags: values.tags || '',
+        cover: values.cover || '',
+        highlights: values.highlights || '',
+        detail: values.detail || '',
         visible: !!values.visible,
       };
       try {

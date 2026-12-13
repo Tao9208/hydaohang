@@ -98,6 +98,18 @@
 | 登录 `/admin` | 进入后台，概览统计有数据 |
 | 新增一条导航 | 保存后用户端刷新可见 |
 | 分类筛选与搜索 | 按分类可过滤，输入关键字可搜索 |
+| 详情页 `/sites/1001.html` | 正常显示标题/简介/正文与同类推荐；未填正文时显示「详情整理中」占位 |
+| 卡片交互 | 点卡片主体进详情页，点右侧 ↗ 直接打开官网 |
+
+### 步骤 6.5：详情页字段迁移（已有站点升级时）
+
+`migrations/0005_site_detail.sql` 会为 `links` 增加 `cover` / `highlights` / `detail` 三列，并给「办公小浣熊」写入一份示例详情。GitHub Actions 每次部署都会自动执行未应用的迁移；若是手动 CLI 部署，记得补一句：
+
+```bash
+npx wrangler d1 migrations apply DB --remote --config wrangler.deploy.jsonc
+```
+
+不执行这一迁移时，后台保存条目会因为缺列而报错，详情页仍可打开但没有正文。
 
 ### 步骤 7：启用 MCP（可选，让 AI 维护站点）
 
@@ -116,7 +128,7 @@
 3. **验证端点已启用**
    ```bash
    curl -H "Authorization: Bearer <令牌>" https://<你的域名>/mcp
-   # 预期：{"service":"prism-nav-hub","protocol":"2025-06-18","transport":"streamable-http (stateless)","tools":14}
+   # 预期：{"service":"prism-nav-hub","protocol":"2025-06-18","transport":"streamable-http (stateless)","tools":15}
    ```
 
 4. **在 WorkBuddy 中接入**：打开 `~/.workbuddy/mcp.json`（或连接器页的「自定义 MCP」），加入：
