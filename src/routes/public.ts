@@ -117,8 +117,10 @@ async function buildBootstrap(env: Env): Promise<Response> {
     status: 200,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      // 浏览器 30s、边缘 5 分钟，过期后先返回旧数据再后台回源
-      'Cache-Control': 'public, max-age=30, s-maxage=300, stale-while-revalidate=86400',
+      // 浏览器每次回边缘校验（命中缓存时不会触发 Worker），保证后台改完最多 5 分钟可见；
+      // 边缘用 CDN-Cache-Control 单独控制，避免被 Zone 的 Browser Cache TTL 覆盖成数小时。
+      'Cache-Control': 'no-cache',
+      'CDN-Cache-Control': 'max-age=300, stale-while-revalidate=86400',
     },
   });
 }
