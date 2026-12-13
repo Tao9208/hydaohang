@@ -1,5 +1,6 @@
 import type { Env } from './types';
 import { errorResponse, fail, json, noContent } from './lib/http';
+import { resolveIterations } from './lib/crypto';
 import { handlePublic } from './routes/public';
 import { handleAuth } from './routes/auth';
 import { handleAdmin } from './routes/admin';
@@ -31,16 +32,52 @@ async function handleApi(request: Request, env: Env, path: string): Promise<Resp
       console.error('[prism-nav] health 数据库检查失败：', error);
     }
     const ready = database === 'ok' && REQUIRED_TABLES.every((table) => tables[table]);
-    return json(
-      {
-        ok: ready,
-        service: 'prism-nav-hub',
-        time: new Date().toISOString(),
-        database,
-        tables,
-      },
-      ready ? 200 : 503,
-    );
+    const payload: Record<string, unknown> = {
+      ok: ready,
+      service: 'prism-nav-hub',
+      time: new Date().toISOString(),
+      database,
+      tables,
+    };
+
+    // ?probe=1：诊断用，逐项检查 D1 读写与 WebCrypto 能力（PBKDF2 迭代次数）
+    if (new URL(request.url).searchParams.has('probe')) {
+      const iterations = resolveIterations(env.PBKDF2_ITERATIONS);
+      const probe: Record<string, unknown> = { iterations };
+      try {
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('probe'));
+        probe.sha256 = new Uint8Array(digest).length === 32 ? 'ok' : 'unexpected';
+      } catch (error) {
+        probe.sha256 = `fail: ${String(error)}`;
+      }
+      try {
+        const key = await crypto.subtle.importKey(
+          'raw',
+          new TextEncoder().encode('probe'),
+          'PBKDF2',
+          false,
+          ['deriveBits'],
+        );
+        const started = Date.now();
+        await crypto.subtle.deriveBits(
+          { name: 'PBKDF2', salt: new Uint8Array(16), iterations, hash: 'SHA-256' },
+          key,
+          256,
+        );
+        probe.pbkdf2 = { ok: true, ms: Date.now() - started };
+      } catch (error) {
+        probe.pbkdf2 = { ok: false, error: String(error) };
+      }
+      try {
+        const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM admins').first<{ n: number }>();
+        probe.admins = Number(row?.n ?? 0);
+      } catch (error) {
+        probe.admins = `fail: ${String(error)}`;
+      }
+      payload.probe = probe;
+    }
+
+    return json(payload, ready ? 200 : 503);
   }
   if (path.startsWith('/api/public/')) return handlePublic(request, env, path);
   if (path.startsWith('/api/auth/')) return handleAuth(request, env, path);
