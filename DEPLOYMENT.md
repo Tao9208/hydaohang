@@ -99,6 +99,41 @@
 | 新增一条导航 | 保存后用户端刷新可见 |
 | 分类筛选与搜索 | 按分类可过滤，输入关键字可搜索 |
 
+### 步骤 7：启用 MCP（可选，让 AI 维护站点）
+
+站点内置了 MCP 端点 `POST /mcp`，配上令牌后即可在 WorkBuddy / Claude Desktop / Cursor 里用自然语言维护导航、分类与站点设置。
+
+1. **生成令牌**（任选一种）
+   ```bash
+   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+   # 或 openssl rand -hex 32
+   ```
+
+2. **写入 Worker Secret**
+   - 控制台：Worker → **Settings → Variables and secrets** → 添加类型为 **Secret** 的 `MCP_TOKEN`，粘贴令牌，保存后重新部署；
+   - 或 CLI：`npx wrangler secret put MCP_TOKEN`（提示时粘贴）。
+
+3. **验证端点已启用**
+   ```bash
+   curl -H "Authorization: Bearer <令牌>" https://<你的域名>/mcp
+   # 预期：{"service":"prism-nav-hub","protocol":"2025-06-18","transport":"streamable-http (stateless)","tools":14}
+   ```
+
+4. **在 WorkBuddy 中接入**：打开 `~/.workbuddy/mcp.json`（或连接器页的「自定义 MCP」），加入：
+   ```json
+   {
+     "mcpServers": {
+       "nav-hub": {
+         "url": "https://<你的域名>/mcp",
+         "headers": { "Authorization": "Bearer <令牌>" }
+       }
+     }
+   }
+   ```
+   保存后在连接器管理页点「信任」启用。之后直接对它说「把这几个网站加到开发资源分类」即可。
+
+> 令牌只认 `Authorization: Bearer`，与后台登录会话互不影响；怀疑泄露就换一个 Secret，旧令牌立即失效。MCP 不提供建号/删号能力，只能维护内容。
+
 ---
 
 ## 三、本地开发
@@ -184,6 +219,7 @@ npm run deploy              # 部署
 - `BOOTSTRAP_ADMIN_PASSWORD` 必须是 Secret，不要写在 Variables、README 或提交记录里；账号建好后可删除该 Secret。
 - 人员变动时先禁用账号，再由 owner 重置密码或删除；定期审查管理员列表。
 - API Token 只授予最小权限，不提交到仓库、不写在前端；建议定期轮换，泄露时立即撤销重建。
+- `MCP_TOKEN` 等同于内容管理权限：只发给可信的 AI 客户端，不写进截图、仓库或共享文档；发现异常立即更换。
 - 生产环境使用 HTTPS 访问后台，避免 cookie 安全属性失效。
 - 公开导航中不得放置内网地址、接口密钥或敏感信息；条目 URL 仅接受 http/https。
 
@@ -221,6 +257,8 @@ npx wrangler d1 export DB --remote --config wrangler.deploy.jsonc --output=backu
 | 用引导账号登录提示密码错误 | `BOOTSTRAP_ADMIN_*` 未写入 Worker（Secret 缺失或改了没重新部署）；或 `admins` 表已有账号，引导不再执行 |
 | 登录后立刻退出 | 确认生产使用 HTTPS；本地 HTTP 不带 `Secure` cookie 属预期 |
 | 登录被限流 | 同一 IP 15 分钟内失败 10 次会锁定，稍后重试并核对密码 |
+| `/mcp` 返回 503 | Worker 没有 `MCP_TOKEN`：按步骤 7 添加 Secret 并重新部署 |
+| `/mcp` 返回 401 | 请求头缺少或写错 `Authorization: Bearer <MCP_TOKEN>` |
 | 前端未更新 | CDN 缓存，强制刷新（Ctrl/Cmd + Shift + R） |
 
 ### 排查登录 500 的三步

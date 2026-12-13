@@ -49,7 +49,8 @@ cf-nav-hub/
 │   └── routes/
 │       ├── public.ts               # 公开引导数据 + 点击计数
 │       ├── auth.ts                 # 登录/登出/会话/修改密码
-│       └── admin.ts                # 概览/条目/分类/账号/设置 CRUD
+│       ├── admin.ts                # 概览/条目/分类/账号/设置 CRUD
+│       └── mcp.ts                  # 内置 MCP 服务（供 AI 客户端维护站点）
 └── public/
     ├── index.html                  # SPA 外壳
     ├── styles.css                  # 设计系统：北斋蓝令牌 + Apple 流体材质
@@ -93,6 +94,7 @@ cf-nav-hub/
 | PUT/DELETE | `/api/admin/admins/:id` | owner | 编辑 / 删除 |
 | PUT | `/api/admin/admins/:id/password` | owner | 重置密码 |
 | GET/PUT | `/api/admin/settings` | owner/admin | 站点设置 |
+| POST | `/mcp` | Bearer 令牌 | MCP 服务（JSON-RPC，14 个工具） |
 
 所有写接口均使用 D1 预编译语句绑定参数；URL 仅允许 http/https；前端输出统一转义。
 
@@ -153,6 +155,42 @@ npm run deploy
 
 **Workers & Pages → Create → Connect to Git** 选择仓库；构建命令留空，部署命令填：
 `node scripts/prepare-deploy.mjs --require-d1 && npx wrangler d1 migrations apply DB --remote --config wrangler.deploy.jsonc && npx wrangler deploy --config wrangler.deploy.jsonc`，并在该项目的 Variables 中配置 `D1_DATABASE_ID`。此方式与 GitHub Actions 二选一，避免重复部署。
+
+### 6.5 内置 MCP 服务（让 AI 维护站点）
+
+Worker 内置了一个 MCP（Model Context Protocol）端点 `POST /mcp`，装到 WorkBuddy / Claude Desktop / Cursor 后，可以直接用自然语言增删改导航、分类和站点设置，不用点后台。
+
+**启用**：给 Worker 加一个 Secret `MCP_TOKEN`（任意足够长的随机串），然后重新部署。未设置时 `/mcp` 返回 503，不会暴露任何能力。
+
+**客户端配置**（WorkBuddy 的 `~/.workbuddy/mcp.json` 或设置里的自定义 MCP）：
+
+```json
+{
+  "mcpServers": {
+    "nav-hub": {
+      "url": "https://prism-nav-hub.mywell.workers.dev/mcp",
+      "headers": { "Authorization": "Bearer <你的 MCP_TOKEN>" }
+    }
+  }
+}
+```
+
+**可用工具（14 个）**
+
+| 工具 | 用途 |
+|---|---|
+| `nav_overview` | 分类/条目/管理员数量与点击 Top5 |
+| `nav_list_categories` / `nav_create_category` / `nav_update_category` / `nav_delete_category` | 分类维护（删除会级联删条目） |
+| `nav_list_links` / `nav_create_link` / `nav_update_link` / `nav_delete_link` | 条目维护，列表支持分类过滤与关键字搜索 |
+| `nav_set_link_visible` / `nav_reorder_links` | 显隐切换、批量排序 |
+| `nav_get_settings` / `nav_update_settings` | 站点名称/副标题/描述/公告 |
+| `nav_list_admins` | 管理员只读列表（不含密码） |
+
+**说明**
+
+- 传输为 Streamable HTTP、无状态：只支持 `POST`，通知返回 202，需要 SSE 的客户端会自动降级为 `text/event-stream` 单事件。
+- 鉴权只认 `Authorization: Bearer <MCP_TOKEN>`，与后台 Cookie 会话完全隔离；令牌泄露时换一个 Secret 即可失效。
+- MCP 不提供创建/删除管理员的能力，避免 AI 误操作导致提权。
 
 ## 7. 设计与交互说明
 

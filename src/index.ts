@@ -4,6 +4,7 @@ import { resolveIterations } from './lib/crypto';
 import { handlePublic } from './routes/public';
 import { handleAuth } from './routes/auth';
 import { handleAdmin } from './routes/admin';
+import { handleMcp } from './routes/mcp';
 
 const REQUIRED_TABLES = [
   'admins',
@@ -38,6 +39,7 @@ async function handleApi(request: Request, env: Env, path: string): Promise<Resp
       time: new Date().toISOString(),
       database,
       tables,
+      mcp: Boolean(env.MCP_TOKEN),
     };
 
     // ?probe=1：诊断用，逐项检查 D1 读写与 WebCrypto 能力（PBKDF2 迭代次数）
@@ -89,6 +91,10 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     try {
+      // 内置 MCP 服务：供 WorkBuddy 等 AI 客户端维护站点内容（Bearer 令牌鉴权，无 Cookie）
+      if (url.pathname === '/mcp' || url.pathname.startsWith('/mcp/')) {
+        return await handleMcp(request, env);
+      }
       if (url.pathname.startsWith('/api/')) {
         // CSRF 基础防护：带 Origin 的跨站写请求直接拒绝
         const origin = request.headers.get('origin');

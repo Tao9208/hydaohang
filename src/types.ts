@@ -4,8 +4,10 @@ export interface Env {
   // 首次部署引导创建 owner（未配置时自动跳过）
   BOOTSTRAP_ADMIN_USERNAME?: string;
   BOOTSTRAP_ADMIN_PASSWORD?: string;
-  // 可选：覆盖新密码哈希的 PBKDF2 迭代次数，默认 150000
+  // 可选：覆盖新密码哈希的 PBKDF2 迭代次数，默认 100000（平台上限）
   PBKDF2_ITERATIONS?: string;
+  // 可选：启用 /mcp 端点所需访问令牌（建议设为 Secret）
+  MCP_TOKEN?: string;
 }
 
 export type Role = 'owner' | 'admin' | 'editor';
