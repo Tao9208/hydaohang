@@ -216,8 +216,8 @@ npx wrangler d1 export DB --remote --config wrangler.deploy.jsonc --output=backu
 | `prepare-deploy` 报「不是合法的 UUID」 | 填的是数据库名而非 Database ID，D1 详情页的 UUID 才是 |
 | 接口报 `no such table` | 生产库未迁移，或 D1 ID 指向了别的库；重跑迁移步骤 |
 | `/admin` 刷新 404 | 确认 `wrangler.jsonc` 中 `not_found_handling` 为 `single-page-application` |
-| 登录提示「服务器内部错误」 | ① Worker 的 `DB` 绑定 ID 与当前库不一致（控制台 Settings → Bindings 核对）；② 迁移未跑全（缺 `sessions` / `login_attempts` 表）；③ 见下一行 |
-| 日志出现 `exceeded CPU time limit` / 1102 | 免费计划单次请求 CPU 上限 10ms，PBKDF2 15 万次可能超限。设置 Worker 变量 `PBKDF2_ITERATIONS=10000`（新密码生效）或升级 Workers Paid |
+| 登录提示「服务器内部错误」 | ① 打开 `/api/health?probe=1` 看探针结果；② 若 `pbkdf2` 报 `iteration counts above 100000 are not supported`，说明库里是旧版 15 万次哈希，执行迁移 0003 或下方 SQL 重置哈希；③ 若 `tables` 有 false，补齐该表；④ `database` 非 ok 说明 D1 绑定错误 |
+| 日志出现 `exceeded CPU time limit` / 1102 | 免费计划单次请求 CPU 上限 10ms。设 Worker 变量 `PBKDF2_ITERATIONS=10000`（范围 10000-100000）降低哈希开销，或升级 Workers Paid |
 | 用引导账号登录提示密码错误 | `BOOTSTRAP_ADMIN_*` 未写入 Worker（Secret 缺失或改了没重新部署）；或 `admins` 表已有账号，引导不再执行 |
 | 登录后立刻退出 | 确认生产使用 HTTPS；本地 HTTP 不带 `Secure` cookie 属预期 |
 | 登录被限流 | 同一 IP 15 分钟内失败 10 次会锁定，稍后重试并核对密码 |
@@ -225,8 +225,19 @@ npx wrangler d1 export DB --remote --config wrangler.deploy.jsonc --output=backu
 
 ### 排查登录 500 的三步
 
-1. D1 控制台执行 `SELECT name FROM sqlite_master WHERE type='table'`，确认 6 张表齐全。
-2. `SELECT id, username, role, status, length(password_hash) FROM admins` 确认账号存在且 `length` 约 100 以上。
+1. 打开 `/api/health?probe=1`，一次看清三件事：`tables`（表是否齐全）、`probe.pbkdf2`（哈希能否计算）、`probe.admins`（账号数量）。
+2. D1 控制台执行 `SELECT id, username, role, status, length(password_hash) FROM admins` 确认账号存在。
 3. Worker → **Logs（实时日志）** 点一次登录，看 `[prism-nav] unexpected error:` 的具体报错。
+
+> **Workers 的 PBKDF2 迭代次数上限是 100000**，超过会抛 `NotSupportedError: Pbkdf2 failed: iteration counts above 100000 are not supported`，表现为每次登录都 500。本项目已把默认值改为 10 万次；若你的库是旧版 15 万次哈希，执行迁移 0003，或在 D1 控制台执行：
+>
+> ```sql
+> UPDATE admins
+>    SET password_hash = 'pbkdf2$100000$cb3ea060268deb716fa848fb128d5c44$d893486ecd147876760578064faf9054f79d619d9984b82489e63ad97e383972',
+>        updated_at = datetime('now')
+>  WHERE lower(username) = 'admin';
+> ```
+>
+> 该哈希对应密码 `Admin@123456`，登录后请立即修改。
 
 更多架构、API 契约与设计说明见 [README.md](./README.md)。

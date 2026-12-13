@@ -1,12 +1,16 @@
 const encoder = new TextEncoder();
-const ITERATIONS = 150_000;
+// Cloudflare Workers 的 WebCrypto 对 PBKDF2 迭代次数有硬上限：超过 100000 会抛
+// NotSupportedError（Pbkdf2 failed: iteration counts above 100000 are not supported），
+// 因此这里把默认值设为平台允许的最大值，而不是常见的 15 万 / 60 万。
+const ITERATIONS = 100_000;
+export const MAX_SUPPORTED_ITERATIONS = 100_000;
 const MIN_ITERATIONS = 10_000;
-const MAX_ITERATIONS = 1_000_000;
+const MAX_ITERATIONS = MAX_SUPPORTED_ITERATIONS;
 
 /**
  * 新密码哈希使用的 PBKDF2 迭代次数。
- * Workers 免费计划单次请求 CPU 上限 10ms，若登录报 1102 / CPU 超限，
- * 可设置环境变量 PBKDF2_ITERATIONS=10000 降低开销；已有哈希按自身记录值校验，不受影响。
+ * 如需更低开销（免费计划 CPU 紧张），可设置环境变量 PBKDF2_ITERATIONS=10000；
+ * 超过 10 万会被平台拒绝，这里统一夹到上限内。已有哈希按自身记录值校验。
  */
 export function resolveIterations(value?: string): number {
   const parsed = Number(value);
@@ -14,6 +18,12 @@ export function resolveIterations(value?: string): number {
     return ITERATIONS;
   }
   return parsed;
+}
+
+/** 读取哈希里记录的迭代次数，无法解析时返回 0 */
+export function storedIterations(stored: string): number {
+  const iterations = Number(stored.split('$')[1]);
+  return Number.isInteger(iterations) ? iterations : 0;
 }
 
 function toHex(input: ArrayBuffer | Uint8Array): string {
@@ -59,7 +69,10 @@ export async function verifyPassword(password: string, stored: string): Promise<
   const [algorithm, iterationText, saltHex, hashHex] = stored.split('$');
   if (algorithm !== 'pbkdf2' || !saltHex || !hashHex) return false;
   const iterations = Number(iterationText);
-  if (!Number.isInteger(iterations) || iterations < 10_000 || iterations > 1_000_000) return false;
+  if (!Number.isInteger(iterations) || iterations < MIN_ITERATIONS) return false;
+  // 旧版本用 15 万次生成过哈希，Workers 无法校验（平台上限 10 万）：直接判为不匹配，
+  // 由迁移脚本或引导逻辑换成 10 万次的哈希，避免抛异常导致登录 500。
+  if (iterations > MAX_SUPPORTED_ITERATIONS) return false;
   let salt: Uint8Array;
   try {
     salt = fromHex(saltHex);

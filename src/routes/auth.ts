@@ -20,9 +20,9 @@ import {
   sessionCookie,
 } from '../lib/http';
 
-// 用户不存在时也执行一次等量 PBKDF2 校验，降低用户名枚举的时间差
+// 用户不存在时也执行一次等量 PBKDF2 校验，降低用户名枚举的时间差（与当前迭代次数一致）
 const DUMMY_HASH =
-  'pbkdf2$150000$3258ff5e101dad53d753f1409e9c0775$656d51ffc057a7f100c83be4bd1059df68363749dcb046e4e1473ff9bc6a35c4';
+  'pbkdf2$100000$86e5851a9985da9d43289c385285a671$5f4bd9b9e9a384ace53eeac8c563590c2e47e9b0346e11053238f67b3ded0d85';
 
 type AdminWithHash = AdminRow & { password_hash: string };
 

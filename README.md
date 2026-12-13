@@ -168,7 +168,7 @@ npm run deploy
 ## 8. 常见问题
 
 - **`no such table`**：生产库未执行 `npm run migrate:remote`，或 Worker 的 `DB` 绑定指向了错误的库（核对 Deployments 时注入的 `D1_DATABASE_ID`）。
-- **登录提示「服务器内部错误」**：先看 Worker 实时日志的 `[prism-nav] unexpected error:`。多数是 `DB` 绑定 ID 与当前库不一致或迁移未跑全；若日志为 `exceeded CPU time limit`，是免费计划 10ms CPU 跑不动 15 万次 PBKDF2，设置变量 `PBKDF2_ITERATIONS=10000` 或升级 Paid。
+- **登录提示「服务器内部错误」**：先访问 `/api/health?probe=1` 看诊断（表是否齐全、PBKDF2 能否计算、账号数）。若 `pbkdf2` 报 `iteration counts above 100000 are not supported`，是旧版 15 万次哈希超出 Workers 上限，执行迁移 0003 或按 DEPLOYMENT.md 重置哈希；若 `tables` 出现 false，补建对应表。
 - **登录后立刻退出**：本地 HTTP 环境下 cookie 不带 `Secure`（代码按协议自动判断）；生产 HTTPS 会自动带上，确认浏览器未禁用第三方/站点 cookie。
 - **`/admin` 刷新 404**：确认 `assets.not_found_handling` 为 `single-page-application` 且 compatibility_date ≥ 2025-04-01。
 - **改了前端没生效**：静态资源有 CDN 缓存，强制刷新；文件名加版本号可彻底规避。

@@ -1,11 +1,12 @@
 -- 可选演示数据。默认管理员：admin / Admin@123456（首次登录后请立即修改）
 -- 密码哈希格式：pbkdf2$迭代次数$salt(hex)$derivedKey(hex)，与 src/lib/crypto.ts 一致。
+-- 迭代次数上限 10 万：Cloudflare Workers 的 PBKDF2 不支持更高值。
 
 INSERT OR IGNORE INTO admins (username, display_name, password_hash, role, status)
 VALUES (
   'admin',
   '站点所有者',
-  'pbkdf2$150000$3258ff5e101dad53d753f1409e9c0775$656d51ffc057a7f100c83be4bd1059df68363749dcb046e4e1473ff9bc6a35c4',
+  'pbkdf2$100000$cb3ea060268deb716fa848fb128d5c44$d893486ecd147876760578064faf9054f79d619d9984b82489e63ad97e383972',
   'owner',
   1
 );
