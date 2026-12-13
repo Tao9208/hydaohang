@@ -7,7 +7,7 @@
  * D1 数据库 ID、库名与 Worker 名称，无需修改仓库代码。
  *
  * 可用环境变量：
- *   D1_DATABASE_ID    必填（--require-d1 时），D1 的 Database ID（UUID）
+ *   D1_DATABASE_ID    可选；wrangler.jsonc 仍是占位符时为必填，D1 的 Database ID（UUID）
  *   D1_DATABASE_NAME  可选，默认沿用 wrangler.jsonc 中的 prism-nav-db
  *   WORKER_NAME       可选，覆盖 Worker 名称（需与 Cloudflare 项目名一致）
  *
@@ -42,6 +42,7 @@ function replaceField(text, key, value) {
 
 let config = readFileSync(SOURCE, 'utf8');
 const changes = [];
+const notes = [];
 
 if (databaseId) {
   if (!UUID.test(databaseId)) {
@@ -49,14 +50,18 @@ if (databaseId) {
   }
   config = replaceField(config, 'database_id', databaseId);
   changes.push(`database_id = ${databaseId}`);
-} else if (requireD1) {
-  die(
-    '缺少环境变量 D1_DATABASE_ID。请在部署环境（Cloudflare Builds 变量 / GitHub Actions 变量）中填入 D1 的 Database ID。',
-  );
 } else if (config.includes(PLACEHOLDER)) {
+  // 仓库里仍是占位符，且没有通过变量提供 ID
+  if (requireD1) {
+    die(
+      'D1 绑定未配置：wrangler.jsonc 仍是占位符，且未提供环境变量 D1_DATABASE_ID。请在部署环境（Cloudflare Builds 变量 / GitHub Actions 变量）中填入 D1 的 Database ID。',
+    );
+  }
   console.warn(
     '[prepare-deploy] ⚠ 未提供 D1_DATABASE_ID，wrangler.deploy.jsonc 仍含占位符，仅可用于本地 dev。',
   );
+} else {
+  notes.push('沿用 wrangler.jsonc 中已配置的 database_id');
 }
 
 if (databaseName) {
@@ -76,4 +81,5 @@ const banner = `// 由 scripts/prepare-deploy.mjs 于 ${new Date().toISOString()
 writeFileSync(TARGET, banner + config, 'utf8');
 
 console.log(`[prepare-deploy] ✓ 已生成 ${TARGET}`);
-console.log(changes.length ? `[prepare-deploy]   注入项：${changes.join('；')}` : '[prepare-deploy]   无覆盖项，直接沿用 wrangler.jsonc');
+if (changes.length) console.log(`[prepare-deploy]   注入项：${changes.join('；')}`);
+for (const note of notes) console.log(`[prepare-deploy]   ${note}`);

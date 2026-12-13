@@ -128,7 +128,7 @@ npm run dev
 2. 创建 API Token：**My Profile → API Tokens → Create Token**，使用 `Edit Cloudflare Workers` 模板并追加 `D1:Edit`、`Account:Read`。
 3. 仓库 **Settings → Secrets and variables → Actions** 添加：
    - Secrets：`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`
-   - Variable：`CLOUDFLARE_D1_DATABASE_ID`（第 1 步复制的 ID）
+   - Variable：`CLOUDFLARE_D1_DATABASE_ID`（第 1 步复制的 ID；若已直接写进 `wrangler.jsonc` 可跳过，设了则以变量为准）
    - 可选 Secrets：`BOOTSTRAP_ADMIN_USERNAME`、`BOOTSTRAP_ADMIN_PASSWORD`（首次登录自动建 owner）
    - 可选 Variables：`CLOUDFLARE_WORKER_NAME`、`CLOUDFLARE_D1_DATABASE_NAME`
 4. `wrangler.jsonc` 保持占位符；CI 用 `scripts/prepare-deploy.mjs` 生成 `wrangler.deploy.jsonc` 后再部署。
@@ -144,7 +144,7 @@ npm run dev
 ```bash
 npm install
 export CLOUDFLARE_API_TOKEN=xxx CLOUDFLARE_ACCOUNT_ID=yyy
-export D1_DATABASE_ID=<Database ID>
+export D1_DATABASE_ID=<Database ID>   # 若 wrangler.jsonc 已填真实 ID 可省略
 npm run migrate:remote   # 自动生成 wrangler.deploy.jsonc
 npm run deploy
 ```

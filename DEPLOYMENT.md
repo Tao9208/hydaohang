@@ -47,7 +47,7 @@
 
 | 名称 | 必填 | 说明 |
 |---|---|---|
-| `CLOUDFLARE_D1_DATABASE_ID` | ✅ | 步骤 1 的 Database ID，CI 自动注入 `wrangler.jsonc` |
+| `CLOUDFLARE_D1_DATABASE_ID` | 条件必填 | 步骤 1 的 Database ID。仅当仓库 `wrangler.jsonc` 仍是占位符时需要；已填入真实 ID 时可跳过（设置后以变量为准） |
 | `CLOUDFLARE_D1_DATABASE_NAME` | 可选 | 覆盖数据库显示名，默认沿用 `prism-nav-db` |
 | `CLOUDFLARE_WORKER_NAME` | 可选 | 覆盖 Worker 名称，默认 `prism-nav-hub`；需与 Cloudflare 项目名一致 |
 
@@ -61,7 +61,7 @@
 | `BOOTSTRAP_ADMIN_PASSWORD` | 建议 | 该账号密码，10-128 位且同时含字母与数字；不填则需手动建号（见步骤 5） |
 
 > `CLOUDFLARE_D1_DATABASE_ID` 填在 Variables 或 Secrets 都能被工作流读取（`vars` 优先，缺失时回退 `secrets`）。
-> 仓库中的 `wrangler.jsonc` **保持占位符**，部署时由 `scripts/prepare-deploy.mjs` 生成 `wrangler.deploy.jsonc`（已加入 `.gitignore`）。
+> 仓库中的 `wrangler.jsonc` 保留占位符即可，部署时由 `scripts/prepare-deploy.mjs` 生成 `wrangler.deploy.jsonc`（已加入 `.gitignore`）；若你已把它改成真实 ID 也能正常部署，脚本会沿用。
 
 ### 步骤 4：首次部署
 
